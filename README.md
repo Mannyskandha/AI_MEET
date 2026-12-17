@@ -40,6 +40,8 @@ GMAIL_ADDRESS=team@example.com
 GMAIL_APP_PASSWORD=abcd efgh ijkl mnop
 ```
 
+The app password is 16 letters that Google creates. The account's normal password does not work here.
+
 This is free and needs no Google Cloud project. A company's Google administrator may have turned app passwords off; a
 separate Gmail account works too.
 
@@ -54,6 +56,36 @@ Open http://localhost:8000. Restart the app after changing `.env` or `config.jso
 To let members use it from other computers on the office network, set `"host": "0.0.0.0"` in `config.json`, restart,
 and share `http://<this computer's IP>:8000`. Do not expose it to the internet like this: the connection is not
 encrypted.
+
+## Put it online with Vercel
+
+The local app does not need to be running for this. Vercel runs the code from GitHub and keeps the data in a Postgres
+database, because files saved on Vercel are lost.
+
+1. At https://vercel.com/new, sign in with GitHub, import this repository and select **Deploy**. The first deployment
+   shows an error page until the next two steps are done.
+2. In the project, open **Storage**, create a **Neon** Postgres database in the Singapore region and connect it to the
+   project. This adds `DATABASE_URL`. The app creates its own tables.
+3. In **Settings > Environment Variables**, add these for Production:
+
+   | Name | Value |
+   | --- | --- |
+   | `APP_CONFIG` | the settings copied by the command below |
+   | `GEMINI_API_KEY` | same as in `.env` |
+   | `GMAIL_ADDRESS` | same as in `.env` |
+   | `GMAIL_APP_PASSWORD` | same as in `.env` |
+
+   This PowerShell command copies the needed part of `config.json`, ready to paste as `APP_CONFIG`:
+
+   ```powershell
+   Get-Content config.json -Raw -Encoding UTF8 | ConvertFrom-Json | Select-Object team_name,manager_name,manager_email,members,secret_key | ConvertTo-Json -Depth 5 -Compress | Set-Clipboard
+   ```
+
+4. In **Deployments**, open the menu of the latest one and select **Redeploy**. Share the project's
+   `https://<project>.vercel.app` address and each member's own access code.
+
+Later pushes to `main` go live by themselves. After changing an environment variable, redeploy. The online app and the
+app on your computer keep separate data.
 
 ## Daily use
 

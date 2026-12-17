@@ -39,11 +39,16 @@ class Gmail:
         try:
             try:
                 server = smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=60)
-                server.login(self.address, self._password)
-            except smtplib.SMTPAuthenticationError as e:
-                raise NotSent("Gmail rejected the sign-in. Check GMAIL_ADDRESS and GMAIL_APP_PASSWORD in .env.") from e
             except (OSError, smtplib.SMTPException) as e:
                 raise NotSent(f"Could not connect to Gmail. Check the internet connection. ({e})") from e
+            try:
+                server.login(self.address, self._password)
+            except (smtplib.SMTPAuthenticationError, smtplib.SMTPServerDisconnected) as e:
+                # Gmail sometimes hangs up on a wrong password instead of answering.
+                raise NotSent("Gmail did not accept the sign-in. GMAIL_APP_PASSWORD must be the 16-letter app password"
+                              " from Google for GMAIL_ADDRESS, not the normal password.") from e
+            except (OSError, smtplib.SMTPException) as e:
+                raise NotSent(f"Could not sign in to Gmail. ({e})") from e
             try:
                 server.send_message(msg)
             except (smtplib.SMTPRecipientsRefused, smtplib.SMTPSenderRefused, smtplib.SMTPDataError) as e:

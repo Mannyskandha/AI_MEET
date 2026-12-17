@@ -30,7 +30,7 @@ RESULT = {"summary": "Today the team worked on two things.",
 
 
 class FakeSMTP:
-    """Stands in for smtp.gmail.com. `mode` is ok, login, refused, offline or drop."""
+    """Stands in for smtp.gmail.com. `mode` is ok, login, hangup, refused, offline or drop."""
     mode, mails = "ok", []
 
     def __init__(self, host, port, timeout):
@@ -42,6 +42,8 @@ class FakeSMTP:
         assert (user, password) == ("team@example.com", "abcdefghijklmnop")
         if self.mode == "login":
             raise smtplib.SMTPAuthenticationError(535, b"bad")
+        if self.mode == "hangup":
+            raise smtplib.SMTPServerDisconnected("Connection unexpectedly closed")
 
     def send_message(self, msg):
         if self.mode == "refused":
@@ -139,7 +141,7 @@ def test_same_mail_is_never_sent_twice_but_an_update_can_be(w, smtp):
     assert len(smtp.mails) == 2
 
 
-@pytest.mark.parametrize("mode", ["login", "refused", "offline"])
+@pytest.mark.parametrize("mode", ["login", "hangup", "refused", "offline"])
 def test_failed_mail_can_be_retried(w, smtp, mode):
     w.submit(0)
     smtp.mode = mode
