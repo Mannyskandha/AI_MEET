@@ -1,0 +1,10 @@
+.env*
+config.json
+data
+.venv
+tests
+__pycache__
+.pytest_cache
+setup_app.py
+requirements-dev.txt
+README.md

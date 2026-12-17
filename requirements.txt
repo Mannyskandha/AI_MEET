@@ -1,0 +1,9 @@
+flask>=3.1,<4
+google-genai>=3.10,<4
+httpx
+httpx2
+pydantic>=2,<3
+python-dotenv>=1,<2
+psycopg[binary]>=3.2,<4
+tzdata
+waitress>=3,<4

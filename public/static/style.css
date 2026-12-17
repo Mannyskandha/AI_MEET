@@ -1,0 +1,28 @@
+* { box-sizing: border-box; }
+body { margin: 0; background: #f4f5f7; color: #1f2933; font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
+.top { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 12px 24px; background: #1f3a5f; color: #fff; }
+.top strong span { font-weight: 400; opacity: .8; }
+main { max-width: 760px; margin: 0 auto; padding: 24px 16px; }
+h1 { font-size: 20px; margin: 0 0 8px; }
+.card { margin: 0 0 20px; padding: 20px; background: #fff; border: 1px solid #dde1e6; border-radius: 6px; }
+.narrow { max-width: 360px; margin: 48px auto; }
+
+label { display: block; margin-bottom: 8px; font-weight: 600; }
+input, textarea { display: block; width: 100%; margin: 4px 0 12px; padding: 8px 10px; border: 1px solid #9aa5b1; border-radius: 4px; background: #fff; color: inherit; font: inherit; font-weight: 400; }
+textarea { resize: vertical; }
+button, .button { display: inline-block; padding: 8px 16px; border: 1px solid #9aa5b1; border-radius: 4px; background: #fff; color: #1f2933; font: inherit; text-decoration: none; cursor: pointer; }
+.primary { background: #1f5fa8; border-color: #1f5fa8; color: #fff; }
+.primary:hover { background: #174a84; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+.link { border: 0; padding: 0 0 0 10px; background: none; color: #fff; text-decoration: underline; }
+:focus-visible { outline: 3px solid #7fb2ea; outline-offset: 1px; }
+
+.muted { margin: 0 0 12px; color: #616e7c; font-weight: 400; }
+.note { margin: 0 0 16px; padding: 10px 14px; border-radius: 4px; background: #fff6dc; border: 1px solid #ecd58a; }
+.note.ok { background: #e6f5ec; border-color: #a5d6b7; }
+.note.error { background: #fdecea; border-color: #f0b4ae; }
+.mail { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0 0 12px; }
+.mail dt { color: #616e7c; }
+.mail dd { margin: 0; overflow-wrap: anywhere; }
+#mail { margin: 0 0 16px; padding: 16px; border: 1px solid #cbd2d9; border-radius: 4px; overflow-wrap: anywhere; }
+#send { margin-bottom: 8px; }

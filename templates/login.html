@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Sign in{% endblock %}
+{% block main %}
+<form method="post" class="card narrow">
+  <h1>Sign in</h1>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>Access code <input type="password" name="code" autocomplete="current-password" required autofocus></label>
+  <button class="primary">Sign in</button>
+</form>
+{% endblock %}

@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Today's work{% endblock %}
+{% block main %}
+<section class="card">
+  <h1>Your work for {{ day }}</h1>
+  <form method="post" data-busy="Writing the mail…">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label for="work" class="muted">Write the project or sport, what you did, what is left and any problem. More detail here gives a better mail. The team mail updates when you submit.</label>
+    <textarea id="work" name="work" rows="6" maxlength="{{ max_work }}" required
+      placeholder="Example: Cricket automation – connected two more LLM models and compared their answers. Testing is left. Waiting for the new API key.">{{ work }}</textarea>
+    <button class="primary">{{ 'Update' if work else 'Submit' }}</button>
+  </form>
+</section>
+
+{% if submitted %}
+<section class="card">
+  <h1>Team mail</h1>
+  <p class="muted">Work received from {{ submitted|join(', ') }}.{% if waiting %} Still waiting for {{ waiting|join(', ') }}.{% endif %}</p>
+  {% if mail %}
+  <dl class="mail"><dt>To</dt><dd>{{ recipient }}</dd><dt>Subject</dt><dd>{{ mail.content.subject }}</dd></dl>
+  <div id="mail">{{ html|safe }}</div>
+  {% if earlier %}<p class="note">A mail was already sent today at {{ earlier.at[11:16] }}. The work changed after that, so this is an updated mail.</p>{% endif %}
+  {% if this and this.status == 'sent' %}
+  <p class="note ok">Sent to {{ this.recipient }} from {{ this.sender }} at {{ this.at[11:16] }} by {{ this.member }}.</p>
+  {% elif this and this.status == 'sending' %}
+  <p class="note">The mail is being sent. Reload the page in a moment.</p>
+  {% elif sender %}
+  {% if this and this.status == 'failed' %}<p class="note error">The mail was not sent. {{ this.error }}</p>{% endif %}
+  {% if this and this.status == 'unsure' %}<p class="note error">{{ this.error }} It may have gone out. Check the Sent folder of {{ sender }}, and send again only if it is not there.</p>{% endif %}
+  <form method="post" action="{{ url_for('send') }}" data-busy="Sending…" data-confirm="{% if waiting %}No update from {{ waiting|join(', ') }}. Send the mail without them?{% else %}Send this mail now?{% endif %}&#10;&#10;To: {{ recipient }}&#10;From: {{ sender }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="mail" value="{{ mail.source_hash }}">
+    {% if this and this.status == 'unsure' %}<input type="hidden" name="checked" value="1">{% endif %}
+    <button class="primary">{{ 'Send Again' if this else 'Send Mail' }}</button> <span class="muted">from {{ sender }}</span>
+  </form>
+  {% else %}
+  <p class="note">The table is copied when you click Send Mail. In Gmail, click inside the empty message and press <b>Ctrl+V</b>, then press Send.</p>
+  <a class="button primary" id="send" href="{{ url_for('compose', mail=mail.source_hash) }}" target="_blank" rel="noopener">Send Mail</a>
+  {% endif %}
+  {% else %}
+  <form method="post" action="{{ url_for('write') }}" data-busy="Writing the mail…">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <p>The mail does not include the latest work yet.</p>
+    <button class="primary">Write Mail</button>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}
