@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 ZONE = ZoneInfo("Asia/Kolkata")  # decides when a new day starts, wherever the app runs
 SEND_LIMIT = 180  # seconds
-MAIL_FORMAT = 2  # raise this when the stored mail layout changes, so older mails are written again
+MAIL_FORMAT = 3  # raise this when the stored mail layout changes, so older mails are written again
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS submissions (
   date TEXT, member TEXT, work TEXT NOT NULL, updated_at TEXT NOT NULL,

@@ -23,8 +23,7 @@ TODAY = today()
 NAMES = ["Asha Verma", "Bilal Khan", "Chitra Nair", "Dev Patel"]
 CONFIG = {"team_name": "AI Team", "manager_name": "Manager", "manager_email": "manager@example.com",
           "secret_key": "test", "members": [{"name": n, "code": f"code-{i}"} for i, n in enumerate(NAMES)]}
-RESULT = {"summary": "Today the team worked on two things.",
-          "rows": [{"project": "Login <API> build", "category": "Web app", "people": NAMES[:1], "progress": "Finished."},
+RESULT = {"rows": [{"project": "Login <API> build", "category": "Web app", "people": NAMES[:1], "progress": "Finished."},
                    {"project": "Cricket automation", "category": "Cricket", "people": NAMES[:2],
                     "progress": "In progress."}]}
 
@@ -223,7 +222,7 @@ def test_gemini_failure_keeps_the_work_and_can_be_retried(w):
 
 
 def test_names_and_category_appear_only_for_different_projects(w):
-    w.result = {"summary": "One project today.", "rows": RESULT["rows"][:1]}
+    w.result = {"rows": RESULT["rows"][:1]}
     page = w.submit(0)
     assert "Working on it" not in page and "Category:" not in page
     w.result = RESULT
@@ -258,14 +257,14 @@ def fake_gemini(text, finish="STOP", sent=None):
 def test_ai_request_is_anonymous_and_uses_the_schema():
     sent = {}
     row = {"project": "Login API", "category": "Web app", "progress": "Started."}
-    client = fake_gemini(json.dumps({"summary": "x", "rows": [{**row, "notes": [2, 2, 9, 0]}]}), sent=sent)
+    client = fake_gemini(json.dumps({"rows": [{**row, "notes": [2, 2, 9, 0]}]}), sent=sent)
     result = reports.generate({NAMES[0]: "On leave", NAMES[3]: "Paired with bilal on the API"}, NAMES, client)
     assert result["rows"] == [{**row, "people": ["Dev Patel"]}]  # unknown note numbers are ignored
     assert not any(p.lower() in str(sent).lower() for p in ("Asha", "Bilal", "Patel")) and sent["config"].response_schema is reports.TeamReport
 
 
-@pytest.mark.parametrize("text,finish", [('{"summary": "cut', "MAX_TOKENS"), ("", "SAFETY"), ("not json", "STOP"),
-                                         ('{"summary": "x", "rows": []}', "STOP")])
+@pytest.mark.parametrize("text,finish", [('{"rows": "cut', "MAX_TOKENS"), ("", "SAFETY"), ("not json", "STOP"),
+                                         ('{"rows": []}', "STOP")])
 def test_unusable_ai_output_gives_a_clear_error(text, finish):
     with pytest.raises(reports.GenerationError):
         reports.generate({NAMES[0]: "x"}, NAMES, fake_gemini(text, finish))
@@ -279,7 +278,7 @@ def test_missing_api_key_gives_a_clear_error(monkeypatch):
 
 def flaky_gemini(codes, tried):
     """`codes` maps a model to the HTTP error it gives. Other models answer."""
-    good = json.dumps({"summary": "x", "rows": [{"project": "p", "category": "c", "notes": [1], "progress": "d"}]})
+    good = json.dumps({"rows": [{"project": "p", "category": "c", "notes": [1], "progress": "d"}]})
 
     def generate_content(model, **kwargs):
         tried.append(model)

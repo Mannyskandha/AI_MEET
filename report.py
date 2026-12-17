@@ -45,8 +45,6 @@ football automation are two entries.
 - If one note covers two projects, put each part in its own entry and list that note in both.
 - If a note does not say which project it belongs to, give it its own entry. Do not guess.
 
-summary: one or two simple sentences that open the mail and say which projects the team worked on today.
-
 How to write:
 - Use plain, everyday English, as a person writes to a manager they know. Avoid phrases such as "work was \
 conducted", "progress was made", "ongoing tasks" and "focused on".
@@ -68,7 +66,6 @@ class Row(BaseModel):
 
 
 class TeamReport(BaseModel):
-    summary: str
     rows: list[Row]
 
 
@@ -154,7 +151,7 @@ def generate(works, members, client=None):
     if not result.rows:
         raise GenerationError("Gemini found no actual work in the notes. Add a little more detail.")
     names = list(works)
-    return {"summary": result.summary, "rows": [
+    return {"rows": [
         {"project": r.project, "category": r.category, "progress": r.progress,
          "people": [names[n - 1] for n in sorted(set(r.notes)) if 0 < n <= len(names)]} for r in result.rows]}
 
@@ -164,7 +161,7 @@ def new_content(result, date, config):
     return {
         "subject": f"{config['team_name']} – Work Update – {long_date(date)}",
         "greeting": f"Dear {config['manager_name']},",
-        "summary": result["summary"],
+        "intro": "Today the team worked on the following:",  # the work itself is only in the table
         "rows": result["rows"],
         "closing": f"Regards,\n{config['team_name']}",
     }
@@ -193,7 +190,7 @@ def render_html(content):
         rows += f'<tr><td style="{cell}"><b>{i}. {_br(r["project"])}</b><br>{who}{_br(r["progress"])}</td></tr>'
     return f"""<div style="{font}max-width:640px;">
 <p style="margin:0 0 14px;">{_br(content["greeting"])}</p>
-<p style="margin:0 0 14px;">{_br(content["summary"])}</p>
+<p style="margin:0 0 14px;">{_br(content["intro"])}</p>
 <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:0 0 14px;">
 <tr><th style="{cell}background-color:#1f3a5f;color:#ffffff;">Today's Work</th></tr>
 {rows}</table>
@@ -204,7 +201,7 @@ def render_html(content):
 def render_text(content):
     rows = "\n\n".join("\n".join(filter(None, [f"{i}. {r['project']}", _who(content, r), r["progress"]]))
                        for i, r in enumerate(content["rows"], 1))
-    return f"{content['greeting']}\n\n{content['summary']}\n\n{rows}\n\n{content['closing']}\n"
+    return f"{content['greeting']}\n\n{content['intro']}\n\n{rows}\n\n{content['closing']}\n"
 
 
 def gmail_link(recipient, content, empty=False):
