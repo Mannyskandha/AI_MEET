@@ -111,3 +111,5 @@ paste the mail with its table, and press Send.
 Run the tests with `.venv\Scripts\python -m pytest`.
 
 `config.json`, `.env` and `data/` hold secrets or team data. Do not share them.
+## Deployment Test
+Automatic deployment from GitHub to Vercel.
