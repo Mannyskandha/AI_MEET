@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import report as reports
 from mailer import Gmail
 import store as storage
+import web
 from store import Store, today
 from web import create_app
 
@@ -63,7 +64,7 @@ class World:
             for table in ("submissions", "mails", "sends"):
                 db.execute(f"DELETE FROM {table}")
         self.result, self.calls, self.during = RESULT, [], None
-        self.app = create_app(CONFIG, self.store, Gmail(), generate=self.generate)
+        self.app = create_app(CONFIG, self.store, Gmail(), generate=self.generate, undo_seconds=0)
 
     def generate(self, works, members):
         self.calls.append(list(works.values()))
@@ -163,10 +164,47 @@ def test_unsure_mail_is_resent_only_after_checking(w, smtp):
 
 def test_mail_stuck_in_sending_becomes_unsure(w, smtp, monkeypatch):
     w.submit(0)
-    w.store.claim_send(TODAY, w.store.day(TODAY)["mail"]["source_hash"], NAMES[0], "a", "b", False)
+    mail = w.store.day(TODAY)["mail"]["source_hash"]
+    w.store.claim_send(TODAY, mail, NAMES[0], "a", "b", False)
+    assert w.store.start_send(TODAY, mail)
     assert "being sent" in w.login("code-0").get("/").get_data(as_text=True)
     monkeypatch.setattr(storage, "SEND_LIMIT", -5)
     assert w.store.day(TODAY)["sends"][0]["status"] == "unsure"
+
+
+def test_mail_stuck_waiting_is_not_sent_and_can_be_retried(w, smtp, monkeypatch):
+    w.submit(0)
+    w.store.claim_send(TODAY, w.store.day(TODAY)["mail"]["source_hash"], NAMES[0], "a", "b", False)
+    monkeypatch.setattr(storage, "SEND_LIMIT", -5)
+    assert w.store.day(TODAY)["sends"][0]["status"] == "failed"
+    monkeypatch.setattr(storage, "SEND_LIMIT", 180)
+    w.send()
+    assert len(smtp.mails) == 1
+
+
+def test_undo_during_the_wait_stops_the_mail(w, smtp, monkeypatch):
+    w.submit(0)
+    mail = w.store.day(TODAY)["mail"]["source_hash"]
+    pages = []
+
+    def someone_presses_undo(seconds):
+        page = w.login("code-1").get("/").get_data(as_text=True)
+        assert "Asha Verma is sending this mail" in page and ">Undo</button>" in page
+        pages.append(w.post(w.login("code-1"), "/undo", mail=mail))
+    monkeypatch.setattr(web.time, "sleep", someone_presses_undo)
+    w.send(0)
+    assert smtp.mails == [] and "Bilal Khan pressed Undo" in pages[0] and "Send Mail</button>" in pages[0]
+    monkeypatch.setattr(web.time, "sleep", lambda seconds: None)
+    w.send(0)  # it can still be sent afterwards
+    assert len(smtp.mails) == 1
+
+
+def test_a_sent_mail_cannot_be_undone(w, smtp):
+    w.submit(0)
+    mail = w.store.day(TODAY)["mail"]["source_hash"]
+    w.send(0)
+    assert "Too late to undo" in w.post(w.login("code-1"), "/undo", mail=mail)
+    assert w.store.day(TODAY)["sends"][0]["status"] == "sent"
 
 
 def send_link(page):
@@ -257,10 +295,24 @@ def fake_gemini(text, finish="STOP", sent=None):
 def test_ai_request_is_anonymous_and_uses_the_schema():
     sent = {}
     row = {"project": "Login API", "category": "Web app", "progress": "Started."}
-    client = fake_gemini(json.dumps({"rows": [{**row, "notes": [2, 2, 9, 0]}]}), sent=sent)
+    client = fake_gemini(json.dumps({"rows": [{**row, "notes": [2, 2, 9, 0], "members": []}]}), sent=sent)
     result = reports.generate({NAMES[0]: "On leave", NAMES[3]: "Paired with bilal on the API"}, NAMES, client)
     assert result["rows"] == [{**row, "people": ["Dev Patel"]}]  # unknown note numbers are ignored
     assert not any(p.lower() in str(sent).lower() for p in ("Asha", "Bilal", "Patel")) and sent["config"].response_schema is reports.TeamReport
+
+
+def test_a_member_named_in_a_note_is_added_to_that_project():
+    sent = {}
+    rows = [{"project": "Login API", "category": "Web app", "progress": "Built it with [member 4].", "notes": [1],
+             "members": [4, 1, 9]},
+            {"project": "Cricket bot", "category": "Cricket", "progress": "Tested.", "notes": [1], "members": []}]
+    client = fake_gemini(json.dumps({"rows": rows}), sent=sent)
+    names = [*NAMES, "Asha Rao"]
+    result = reports.generate({NAMES[0]: "Built the login API with dev. Asha tested the cricket bot."}, names, client)
+    assert "with [member 4]. a colleague tested" in sent["contents"]  # "Asha" fits two members
+    assert result["rows"][0]["people"] == ["Asha Verma", "Dev Patel"]  # unknown member numbers are ignored
+    assert result["rows"][0]["progress"] == "Built it with a colleague."
+    assert result["rows"][1]["people"] == ["Asha Verma"]
 
 
 @pytest.mark.parametrize("text,finish", [('{"rows": "cut', "MAX_TOKENS"), ("", "SAFETY"), ("not json", "STOP"),
@@ -278,7 +330,7 @@ def test_missing_api_key_gives_a_clear_error(monkeypatch):
 
 def flaky_gemini(codes, tried):
     """`codes` maps a model to the HTTP error it gives. Other models answer."""
-    good = json.dumps({"rows": [{"project": "p", "category": "c", "notes": [1], "progress": "d"}]})
+    good = json.dumps({"rows": [{"project": "p", "category": "c", "notes": [1], "members": [], "progress": "d"}]})
 
     def generate_content(model, **kwargs):
         tried.append(model)

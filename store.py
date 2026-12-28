@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 ZONE = ZoneInfo("Asia/Kolkata")  # decides when a new day starts, wherever the app runs
 SEND_LIMIT = 180  # seconds
-MAIL_FORMAT = 3  # raise this when the stored mail layout changes, so older mails are written again
+MAIL_FORMAT = 4  # raise this when the stored mail layout changes, so older mails are written again
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS submissions (
   date TEXT, member TEXT, work TEXT NOT NULL, updated_at TEXT NOT NULL,
@@ -22,8 +22,8 @@ CREATE TABLE IF NOT EXISTS sends (
   PRIMARY KEY (date, source_hash));
 """
 
-# Send statuses: sending, sent, failed (Gmail did not send it, so it can be retried) and
-# unsure (the connection dropped, so someone must check the Sent folder before retrying).
+# Send statuses: waiting (it can still be undone), undone, sending, sent, failed (Gmail did not send it, so it can be
+# retried) and unsure (the connection dropped, so someone must check the Sent folder before retrying).
 
 
 def now(offset=0):
@@ -100,7 +100,9 @@ class Store:
 
     @staticmethod
     def _expire(db):
-        """A mail still 'sending' after this long means the app stopped halfway."""
+        """A mail still 'waiting' or 'sending' after this long means the app stopped halfway."""
+        db.execute("UPDATE sends SET status='failed', error='The app stopped before sending.'"
+                   " WHERE status='waiting' AND at < ?", (now(-SEND_LIMIT),))
         db.execute("UPDATE sends SET status='unsure', error='The app stopped while sending.'"
                    " WHERE status='sending' AND at < ?", (now(-SEND_LIMIT),))
 
@@ -133,14 +135,30 @@ class Store:
             if not mail or not mail["source_hash"] == source_hash == self.source_hash(self._submissions(db, date)):
                 return None
             rows = db.execute("SELECT source_hash, status FROM sends WHERE date=?", (date,)).fetchall()
-            blocked = ("sending", "sent") if checked else ("sending", "sent", "unsure")
-            if any(r["status"] == "sending" or r["source_hash"] == source_hash and r["status"] in blocked
+            blocked = ("sent",) if checked else ("sent", "unsure")
+            if any(r["status"] in ("waiting", "sending") or r["source_hash"] == source_hash and r["status"] in blocked
                    for r in rows):
                 return None
             db.execute("INSERT INTO sends VALUES (?,?,?,?,?,?,?,?,'') ON CONFLICT (date, source_hash) DO UPDATE SET"
                        " status=excluded.status, member=excluded.member, sender=excluded.sender, recipient=excluded.recipient, content=excluded.content, at=excluded.at, error=excluded.error",
-                       (date, source_hash, "sending", member, sender, recipient, mail["content"], now()))
+                       (date, source_hash, "waiting", member, sender, recipient, mail["content"], now()))
             return json.loads(mail["content"])
+
+    def _move(self, date, source_hash, before, after, member=None):
+        """Change the status only if it is still `before`. Says whether it changed."""
+        with self._tx() as db:
+            sql = "UPDATE sends SET status=?, at=?" + (", member=?" if member else "")
+            values = [after, now()] + ([member] if member else [])
+            return db.execute(sql + " WHERE date=? AND source_hash=? AND status=?",
+                              (*values, date, source_hash, before)).rowcount == 1
+
+    def undo_send(self, date, source_hash, member):
+        """Stop a mail that is still waiting. False if it has already started sending."""
+        return self._move(date, source_hash, "waiting", "undone", member)
+
+    def start_send(self, date, source_hash):
+        """Begin the real sending, unless someone pressed Undo first."""
+        return self._move(date, source_hash, "waiting", "sending")
 
     def finish_send(self, date, source_hash, status, error=""):
         with self._tx() as db:

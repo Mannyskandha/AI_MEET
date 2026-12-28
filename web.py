@@ -1,6 +1,7 @@
 """Daily team mail: members write their work, Gemini turns it into one mail, one Gmail account sends it."""
 import hmac
 import secrets
+import time
 
 from flask import Flask, abort, flash, redirect, render_template, request, session, url_for
 
@@ -9,9 +10,10 @@ from mailer import NotSent
 from store import Store, today
 
 MAX_WORK = 8000
+UNDO_SECONDS = 20  # how long a mail waits before it really goes, so it can be undone
 
 
-def create_app(config, store, gmail, generate=reports.generate):
+def create_app(config, store, gmail, generate=reports.generate, undo_seconds=UNDO_SECONDS):
     # Vercel serves public/ itself; on this computer Flask serves the same files.
     app = Flask(__name__, static_folder="public/static", static_url_path="/static")
     app.config.update(SECRET_KEY=config["secret_key"], SESSION_COOKIE_HTTPONLY=True,
@@ -92,7 +94,7 @@ def create_app(config, store, gmail, generate=reports.generate):
             "home.html", day=reports.long_date(date), work=mine["work"] if mine else "", max_work=MAX_WORK,
             submitted=[m for m in members if m in submissions], waiting=[m for m in members if m not in submissions],
             mail=mail, html=reports.render_html(mail["content"]) if mail else "", recipient=config["manager_email"],
-            sender=gmail.address if gmail.connected else "", this=this,
+            sender=gmail.address if gmail.connected else "", this=this, undo_seconds=undo_seconds,
             earlier=next((s for s in sends if s["status"] == "sent" and s is not this), None))
 
     @app.post("/write")
@@ -112,6 +114,10 @@ def create_app(config, store, gmail, generate=reports.generate):
         if not content:
             flash("Not sent: the mail changed, or someone already sent it. Check the latest status below.", "error")
             return redirect(url_for("home"))
+        # Gmail cannot take a mail back, so it waits here first. Undo, from any page, stops it during this time.
+        time.sleep(undo_seconds)
+        if not store.start_send(date, seen):
+            return redirect(url_for("home"))
         try:
             gmail.send(config["team_name"], recipient, content["subject"], reports.render_text(content),
                        reports.render_html(content))
@@ -121,6 +127,12 @@ def create_app(config, store, gmail, generate=reports.generate):
         except Exception as e:
             app.logger.exception("Sending did not finish cleanly")
             store.finish_send(date, seen, "unsure", str(e))
+        return redirect(url_for("home"))
+
+    @app.post("/undo")
+    def undo():
+        if not store.undo_send(today(), request.form.get("mail", ""), session["name"]):
+            flash("Too late to undo: the mail has already gone to Gmail.", "error")
         return redirect(url_for("home"))
 
     @app.get("/compose")

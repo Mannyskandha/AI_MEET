@@ -91,8 +91,11 @@ app on your computer keep separate data.
 
 1. Each member signs in, writes their work and selects **Submit**. The team mail updates each time.
    If the team is on one project, the mail has no names. If it is on different projects or sports, each one gets its
-   own row with its category and the names of the members working on it.
+   own row with its category and the names of the members working on it. A member named in someone's update, as in
+   "working with Deepak on the server", is added to that project too, even if they have not written their own update.
 2. Any member selects **Send Mail** and confirms. The mail goes to the manager from the one account set up in step 3.
+   It waits 20 seconds first: until then any member can select **Undo** and nothing is sent. A mail that has gone
+   cannot be taken back.
    If someone is on leave or has not updated, the app names them and asks whether to send without them.
 3. The page then shows when it was sent and by whom. The same mail cannot be sent twice. If someone changes their work
    afterwards, an updated mail can be sent.
