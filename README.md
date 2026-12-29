@@ -1,7 +1,7 @@
 # Daily Team Mail
 
-Team members write their work for the day. Gemini turns it into one mail to the manager, and one Gmail account
-sends it.
+Team members write their work for the day. Gemini turns it into one mail to the manager, sent from that team's
+configured email account.
 
 ## Setup
 
@@ -18,7 +18,7 @@ per member. Run it again to see the codes.
 
 ### 2. Connect Gemini
 
-Create an API key at https://aistudio.google.com and put it in the file named `.env` in this folder:
+Create an API key at https://aistudio.google.com and put it in the `.env` file in this folder:
 
 ```
 GEMINI_API_KEY=your-key
@@ -29,21 +29,19 @@ The order is in `MODELS` at the top of `report.py`; a line such as `GEMINI_MODEL
 model first. On the free tier, Google may use the submitted text to improve its
 products.
 
-### 3. Set the one account that sends the mail
+### 3. Configure the sender for each team
 
-1. Turn on 2-Step Verification for that Gmail account: https://myaccount.google.com/security
-2. Create an app password: https://myaccount.google.com/apppasswords
-3. Put both in `.env`:
+When creating a team in the web app, enter the sender email and the Google App Password for that account. The same
+account sends the team's invitations and daily manager updates. Each team can use a different sender account.
 
-```
-GMAIL_ADDRESS=team@example.com
-GMAIL_APP_PASSWORD=abcd efgh ijkl mnop
-```
+Turn on 2-Step Verification for the sender account and create an app password at
+https://myaccount.google.com/apppasswords. Use that 16-letter app password, not the account's normal password.
+Sender app passwords are encrypted in the database using `secret_key`; keep the same `secret_key` across restarts
+and deployments or existing team credentials cannot be decrypted.
 
-The app password is 16 letters that Google creates. The account's normal password does not work here.
-
-This is free and needs no Google Cloud project. A company's Google administrator may have turned app passwords off; a
-separate Gmail account works too.
+A Google Workspace administrator may disable app passwords. If so, use an account where app passwords are allowed.
+The existing single-team configuration created by `setup_app.py` still uses `GMAIL_ADDRESS` and
+`GMAIL_APP_PASSWORD` from `.env`.
 
 ### 4. Start
 
@@ -51,7 +49,15 @@ separate Gmail account works too.
 .venv\Scripts\python app.py
 ```
 
-Open http://localhost:8000. Restart the app after changing `.env` or `config.json`.
+Open http://localhost:8000. Sign in with an existing access code, or choose **Create a team** to make a new team.
+The creator enters the manager's email, the sender account credentials, and team members' names and email addresses.
+The app emails a separate access code to each person. The creator can add or remove members, update sender
+credentials, and change manager details later; each member can see only their own team's updates and draft. Any
+member can send that team's final mail from its configured sender to its saved manager address.
+
+Restart the app after changing `.env` or `config.json`. For invitations sent to people accessing the app on another
+address, set `APP_BASE_URL` in `.env` to the address they should open, such as `https://daily-mail.example.com`.
+When deployed on Vercel, the deployment URL is used automatically if `APP_BASE_URL` is empty.
 
 To let members use it from other computers on the office network, set `"host": "0.0.0.0"` in `config.json`, restart,
 and share `http://<this computer's IP>:8000`. Do not expose it to the internet like this: the connection is not
@@ -72,8 +78,9 @@ database, because files saved on Vercel are lost.
    | --- | --- |
    | `APP_CONFIG` | the settings copied by the command below |
    | `GEMINI_API_KEY` | same as in `.env` |
-   | `GMAIL_ADDRESS` | same as in `.env` |
-   | `GMAIL_APP_PASSWORD` | same as in `.env` |
+   | `GMAIL_ADDRESS` | only needed for the existing single-team configuration |
+   | `GMAIL_APP_PASSWORD` | only needed for the existing single-team configuration |
+   | `APP_BASE_URL` | optional; the public URL members should use for invitation links |
 
    This PowerShell command copies the needed part of `config.json`, ready to paste as `APP_CONFIG`:
 
@@ -82,7 +89,7 @@ database, because files saved on Vercel are lost.
    ```
 
 4. In **Deployments**, open the menu of the latest one and select **Redeploy**. Share the project's
-   `https://<project>.vercel.app` address and each member's own access code.
+   `https://<project>.vercel.app` address. Team creators can then create a team and invite members from the app.
 
 Later pushes to `main` go live by themselves. After changing an environment variable, redeploy. The online app and the
 app on your computer keep separate data.
@@ -90,18 +97,16 @@ app on your computer keep separate data.
 ## Daily use
 
 1. Each member signs in, writes their work and selects **Submit**. The team mail updates each time.
-   If the team is on one project, the mail has no names. If it is on different projects or sports, each one gets its
-   own row with its category and the names of the members working on it. A member named in someone's update, as in
-   "working with Deepak on the server", is added to that project too, even if they have not written their own update.
-2. Any member selects **Send Mail** and confirms. The mail goes to the manager from the one account set up in step 3.
+   The summary preserves names explicitly mentioned in updates. For multiple projects, each row includes its category.
+2. Any member selects **Send Mail** and confirms. The mail goes to the manager from that team's configured sender account.
    It waits 20 seconds first: until then any member can select **Undo** and nothing is sent. A mail that has gone
    cannot be taken back.
    If someone is on leave or has not updated, the app names them and asks whether to send without them.
 3. The page then shows when it was sent and by whom. The same mail cannot be sent twice. If someone changes their work
    afterwards, an updated mail can be sent.
 
-Until step 3 is done, **Send Mail** opens Gmail in the browser instead: click inside the empty message, press Ctrl+V to
-paste the mail with its table, and press Send.
+For the existing single-team configuration, if its sender credentials are not set, **Send Mail** opens Gmail in the
+browser instead: click inside the empty message, press Ctrl+V to paste the mail with its table, and press Send.
 
 ## Files
 

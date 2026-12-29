@@ -6,6 +6,19 @@ for (const form of document.querySelectorAll('form[data-busy]'))
     form.querySelector('button').textContent = form.dataset.busy;
   });
 
+document.getElementById('add-member')?.addEventListener('click', () => {
+  const template = document.getElementById('member-row-template');
+  document.getElementById('member-fields').append(template.content.cloneNode(true));
+});
+
+document.getElementById('member-fields')?.addEventListener('click', (event) => {
+  if (event.target.closest('.remove-member')) {
+    const rows = document.querySelectorAll('#member-fields .member-row');
+    if (rows.length > 1) event.target.closest('.member-row').remove();
+    else for (const input of rows[0].querySelectorAll('input')) input.value = '';
+  }
+});
+
 // Copy the formatted mail while Gmail opens. execCommand also works on http:// office addresses,
 // where the newer navigator.clipboard is unavailable.
 document.getElementById('send')?.addEventListener('click', (event) => {

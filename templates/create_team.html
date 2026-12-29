@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Create a team{% endblock %}
+{% block main %}
+<section class="card">
+  <h1>Create a team</h1>
+  <p class="muted">Your team has its own members, daily updates and manager. Each person receives a private access code by email.</p>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Team name <input name="team_name" maxlength="100" required></label>
+    <label>Your name <input name="owner_name" maxlength="100" required></label>
+    <label>Your email <input type="email" name="owner_email" required></label>
+    <label>Manager's name <input name="manager_name" maxlength="100" required></label>
+    <label>Manager's email <input type="email" name="manager_email" required></label>
+    <h2>Sender account</h2>
+    <p class="muted">Invitations and team updates are sent from this account. Use its Google App Password, not its normal password.</p>
+    <label>Sender email <input type="email" name="sender_email" autocomplete="username" required></label>
+    <label>Google App Password
+      <input type="password" name="sender_app_password" autocomplete="new-password" minlength="16" maxlength="19" required>
+    </label>
+    <h2>Team members</h2>
+    <div id="member-fields">
+      <div class="member-row">
+        <label>Name <input name="member_name" maxlength="100"></label>
+        <label>Email <input type="email" name="member_email"></label>
+        <button type="button" class="remove-member">Remove</button>
+      </div>
+    </div>
+    <button type="button" id="add-member">Add another member</button>
+    <button class="primary">Create team and send invitations</button>
+  </form>
+</section>
+<template id="member-row-template">
+  <div class="member-row">
+    <label>Name <input name="member_name" maxlength="100"></label>
+    <label>Email <input type="email" name="member_email"></label>
+    <button type="button" class="remove-member">Remove</button>
+  </div>
+</template>
+{% endblock %}

@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 ZONE = ZoneInfo("Asia/Kolkata")  # decides when a new day starts, wherever the app runs
 SEND_LIMIT = 180  # seconds
-MAIL_FORMAT = 4  # raise this when the stored mail layout changes, so older mails are written again
+MAIL_FORMAT = 6  # raise this when stored mail output changes, so older mails are written again
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS submissions (
   date TEXT, member TEXT, work TEXT NOT NULL, updated_at TEXT NOT NULL,
@@ -20,6 +20,26 @@ CREATE TABLE IF NOT EXISTS sends (
   date TEXT, source_hash TEXT, status TEXT NOT NULL, member TEXT NOT NULL, sender TEXT NOT NULL,
   recipient TEXT NOT NULL, content TEXT NOT NULL, at TEXT NOT NULL, error TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (date, source_hash));
+CREATE TABLE IF NOT EXISTS teams (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, manager_name TEXT NOT NULL, manager_email TEXT NOT NULL,
+  owner_email TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS team_manager_versions (
+  team_id TEXT PRIMARY KEY, revision INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS team_sender_credentials (
+  team_id TEXT PRIMARY KEY, sender_email TEXT NOT NULL, password_encrypted TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS team_members (
+  team_id TEXT NOT NULL, email TEXT NOT NULL, name TEXT NOT NULL, code_hash TEXT NOT NULL UNIQUE,
+  role TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (team_id, email));
+CREATE TABLE IF NOT EXISTS team_submissions (
+  team_id TEXT NOT NULL, date TEXT NOT NULL, member TEXT NOT NULL, work TEXT NOT NULL, updated_at TEXT NOT NULL,
+  PRIMARY KEY (team_id, date, member));
+CREATE TABLE IF NOT EXISTS team_mails (
+  team_id TEXT NOT NULL, date TEXT NOT NULL, content TEXT NOT NULL, source_hash TEXT NOT NULL, written_at TEXT NOT NULL,
+  PRIMARY KEY (team_id, date));
+CREATE TABLE IF NOT EXISTS team_sends (
+  team_id TEXT NOT NULL, date TEXT NOT NULL, source_hash TEXT NOT NULL, status TEXT NOT NULL, member TEXT NOT NULL,
+  sender TEXT NOT NULL, recipient TEXT NOT NULL, content TEXT NOT NULL, at TEXT NOT NULL,
+  error TEXT NOT NULL DEFAULT '', PRIMARY KEY (team_id, date, source_hash));
 """
 
 # Send statuses: waiting (it can still be undone), undone, sending, sent, failed (Gmail did not send it, so it can be
@@ -116,6 +136,28 @@ class Store:
         pairs = sorted((m, s["work"]) for m, s in submissions.items())
         return hashlib.sha256(json.dumps([MAIL_FORMAT, pairs]).encode()).hexdigest()
 
+    @staticmethod
+    def _team_manager_revision(db, team_id):
+        row = db.execute("SELECT revision FROM team_manager_versions WHERE team_id=?", (team_id,)).fetchone()
+        return row["revision"] if row else 0
+
+    @classmethod
+    def _team_source_hash(cls, submissions, manager_name, manager_email, revision):
+        if revision == 0:
+            return cls.source_hash(submissions)
+        pairs = sorted((m, s["work"]) for m, s in submissions.items())
+        return hashlib.sha256(json.dumps(
+            [MAIL_FORMAT, pairs, manager_name, manager_email, revision]).encode()).hexdigest()
+
+    def team_source_hash(self, team_id, submissions):
+        with self._tx() as db:
+            manager = db.execute("SELECT manager_name, manager_email FROM teams WHERE id=?",
+                                 (team_id,)).fetchone()
+            if not manager:
+                raise ValueError(f"Unknown team: {team_id}")
+            return self._team_source_hash(submissions, manager["manager_name"], manager["manager_email"],
+                                          self._team_manager_revision(db, team_id))
+
     def save_mail(self, date, content, source_hash):
         """Save the mail only if the submissions it was written from are still the latest."""
         with self._tx() as db:
@@ -164,3 +206,156 @@ class Store:
         with self._tx() as db:
             db.execute("UPDATE sends SET status=?, error=?, at=? WHERE date=? AND source_hash=?",
                        (status, error, now(), date, source_hash))
+
+    def create_team(self, team_id, name, manager_name, manager_email, owner_email, owner_name, owner_code_hash,
+                    sender_email, password_encrypted):
+        with self._tx() as db:
+            db.execute("INSERT INTO teams VALUES (?,?,?,?,?,?)",
+                       (team_id, name, manager_name, manager_email, owner_email, now()))
+            db.execute("INSERT INTO team_members VALUES (?,?,?,?,?,?)",
+                       (team_id, owner_email, owner_name, owner_code_hash, "owner", now()))
+            db.execute("INSERT INTO team_manager_versions VALUES (?,0)", (team_id,))
+            db.execute("INSERT INTO team_sender_credentials VALUES (?,?,?)",
+                       (team_id, sender_email, password_encrypted))
+
+    def team(self, team_id):
+        with self._tx() as db:
+            row = db.execute("SELECT * FROM teams WHERE id=?", (team_id,)).fetchone()
+            return dict(row) if row else None
+
+    def team_sender(self, team_id):
+        with self._tx() as db:
+            row = db.execute("SELECT * FROM team_sender_credentials WHERE team_id=?", (team_id,)).fetchone()
+            return dict(row) if row else None
+
+    def save_team_sender(self, team_id, sender_email, password_encrypted):
+        with self._tx() as db:
+            db.execute("INSERT INTO team_sender_credentials VALUES (?,?,?)"
+                       " ON CONFLICT (team_id) DO UPDATE SET sender_email=excluded.sender_email,"
+                       " password_encrypted=excluded.password_encrypted",
+                       (team_id, sender_email, password_encrypted))
+
+    def update_team_manager(self, team_id, manager_name, manager_email):
+        with self._tx() as db:
+            db.execute("UPDATE teams SET manager_name=?, manager_email=? WHERE id=?",
+                       (manager_name, manager_email, team_id))
+            row = db.execute("SELECT revision FROM team_manager_versions WHERE team_id=?",
+                             (team_id,)).fetchone()
+            revision = (row["revision"] if row else 0) + 1
+            db.execute("INSERT INTO team_manager_versions VALUES (?,?)"
+                       " ON CONFLICT (team_id) DO UPDATE SET revision=excluded.revision",
+                       (team_id, revision))
+
+    def authenticate_team_member(self, code_hash):
+        with self._tx() as db:
+            row = db.execute("SELECT * FROM team_members WHERE code_hash=?", (code_hash,)).fetchone()
+            return dict(row) if row else None
+
+    def team_member(self, team_id, email):
+        with self._tx() as db:
+            row = db.execute("SELECT * FROM team_members WHERE team_id=? AND email=?", (team_id, email)).fetchone()
+            return dict(row) if row else None
+
+    def team_members(self, team_id):
+        with self._tx() as db:
+            rows = db.execute("SELECT * FROM team_members WHERE team_id=? ORDER BY name", (team_id,)).fetchall()
+            return [dict(row) for row in rows]
+
+    def add_team_member(self, team_id, email, name, code_hash, role="member"):
+        with self._tx() as db:
+            db.execute("INSERT INTO team_members VALUES (?,?,?,?,?,?)",
+                       (team_id, email, name, code_hash, role, now()))
+
+    def remove_team_member(self, team_id, email):
+        with self._tx() as db:
+            db.execute("DELETE FROM team_members WHERE team_id=? AND email=? AND role='member'",
+                       (team_id, email))
+
+    def team_day(self, team_id, date):
+        with self._tx() as db:
+            db.execute("UPDATE team_sends SET status='failed', error='The app stopped before sending.'"
+                       " WHERE team_id=? AND status='waiting' AND at < ?", (team_id, now(-SEND_LIMIT)))
+            db.execute("UPDATE team_sends SET status='unsure', error='The app stopped while sending.'"
+                       " WHERE team_id=? AND status='sending' AND at < ?", (team_id, now(-SEND_LIMIT)))
+            submissions = self._team_submissions(db, team_id, date)
+            manager = db.execute("SELECT manager_name, manager_email FROM teams WHERE id=?",
+                                 (team_id,)).fetchone()
+            revision = self._team_manager_revision(db, team_id)
+            row = db.execute("SELECT * FROM team_mails WHERE team_id=? AND date=?", (team_id, date)).fetchone()
+            current = row and manager and row["source_hash"] == self._team_source_hash(
+                submissions, manager["manager_name"], manager["manager_email"], revision)
+            sends = db.execute("SELECT * FROM team_sends WHERE team_id=? AND date=? ORDER BY at DESC",
+                               (team_id, date)).fetchall()
+            return {"submissions": submissions, "sends": [dict(r) for r in sends],
+                    "mail": {**dict(row), "content": json.loads(row["content"])} if current else None}
+
+    @staticmethod
+    def _team_submissions(db, team_id, date):
+        rows = db.execute("SELECT * FROM team_submissions WHERE team_id=? AND date=? ORDER BY member",
+                          (team_id, date))
+        return {r["member"]: dict(r) for r in rows}
+
+    def save_team_submission(self, team_id, date, member, work):
+        with self._tx() as db:
+            db.execute("INSERT INTO team_submissions VALUES (?,?,?,?,?) ON CONFLICT (team_id, date, member)"
+                       " DO UPDATE SET work=excluded.work, updated_at=excluded.updated_at",
+                       (team_id, date, member, work, now()))
+
+    def save_team_mail(self, team_id, date, content, source_hash):
+        with self._tx() as db:
+            manager = db.execute("SELECT manager_name, manager_email FROM teams WHERE id=?",
+                                 (team_id,)).fetchone()
+            revision = self._team_manager_revision(db, team_id)
+            if manager and self._team_source_hash(self._team_submissions(db, team_id, date),
+                                                  manager["manager_name"], manager["manager_email"],
+                                                  revision) == source_hash:
+                db.execute("INSERT INTO team_mails VALUES (?,?,?,?,?) ON CONFLICT (team_id, date)"
+                           " DO UPDATE SET content=excluded.content, source_hash=excluded.source_hash,"
+                           " written_at=excluded.written_at",
+                           (team_id, date, json.dumps(content), source_hash, now()))
+
+    def claim_team_send(self, team_id, date, source_hash, member, sender, recipient, checked):
+        with self._tx() as db:
+            db.execute("UPDATE team_sends SET status='failed', error='The app stopped before sending.'"
+                       " WHERE team_id=? AND status='waiting' AND at < ?", (team_id, now(-SEND_LIMIT)))
+            db.execute("UPDATE team_sends SET status='unsure', error='The app stopped while sending.'"
+                       " WHERE team_id=? AND status='sending' AND at < ?", (team_id, now(-SEND_LIMIT)))
+            mail = db.execute("SELECT * FROM team_mails WHERE team_id=? AND date=?", (team_id, date)).fetchone()
+            manager = db.execute("SELECT manager_name, manager_email FROM teams WHERE id=?",
+                                 (team_id,)).fetchone()
+            revision = self._team_manager_revision(db, team_id)
+            if not mail or not manager or not mail["source_hash"] == source_hash == self._team_source_hash(
+                    self._team_submissions(db, team_id, date), manager["manager_name"],
+                    manager["manager_email"], revision):
+                return None
+            rows = db.execute("SELECT source_hash, status FROM team_sends WHERE team_id=? AND date=?",
+                              (team_id, date)).fetchall()
+            blocked = ("sent",) if checked else ("sent", "unsure")
+            if any(r["status"] in ("waiting", "sending") or
+                   r["source_hash"] == source_hash and r["status"] in blocked for r in rows):
+                return None
+            db.execute("INSERT INTO team_sends VALUES (?,?,?,?,?,?,?,?,?, '')"
+                       " ON CONFLICT (team_id, date, source_hash) DO UPDATE SET status=excluded.status,"
+                       " member=excluded.member, sender=excluded.sender, recipient=excluded.recipient,"
+                       " content=excluded.content, at=excluded.at, error=excluded.error",
+                       (team_id, date, source_hash, "waiting", member, sender, recipient, mail["content"], now()))
+            return json.loads(mail["content"])
+
+    def _move_team_send(self, team_id, date, source_hash, before, after, member=None):
+        with self._tx() as db:
+            sql = "UPDATE team_sends SET status=?, at=?" + (", member=?" if member else "")
+            values = [after, now()] + ([member] if member else [])
+            return db.execute(sql + " WHERE team_id=? AND date=? AND source_hash=? AND status=?",
+                              (*values, team_id, date, source_hash, before)).rowcount == 1
+
+    def undo_team_send(self, team_id, date, source_hash, member):
+        return self._move_team_send(team_id, date, source_hash, "waiting", "undone", member)
+
+    def start_team_send(self, team_id, date, source_hash):
+        return self._move_team_send(team_id, date, source_hash, "waiting", "sending")
+
+    def finish_team_send(self, team_id, date, source_hash, status, error=""):
+        with self._tx() as db:
+            db.execute("UPDATE team_sends SET status=?, error=?, at=?"
+                       " WHERE team_id=? AND date=? AND source_hash=?",
+                       (status, error, now(), team_id, date, source_hash))

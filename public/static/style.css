@@ -26,3 +26,13 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .mail dd { margin: 0; overflow-wrap: anywhere; }
 #mail { margin: 0 0 16px; padding: 16px; border: 1px solid #cbd2d9; border-radius: 4px; overflow-wrap: anywhere; }
 #send { margin-bottom: 8px; }
+.member-row { display: grid; grid-template-columns: 1fr 1fr auto; align-items: end; gap: 12px; margin-bottom: 12px; }
+.member-row label { margin: 0; }
+.member-list { padding-left: 20px; }
+.member-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 8px 0; }
+.member-list form { margin: 0; }
+@media (max-width: 560px) {
+  .member-row { grid-template-columns: 1fr; gap: 4px; }
+  .member-row button { justify-self: start; }
+  .member-list li { align-items: flex-start; flex-direction: column; }
+}

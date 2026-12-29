@@ -28,7 +28,7 @@ def create_config():
         "host": "127.0.0.1",
         "port": 8000,
     }
-    print("\nUse real names: the app uses them to keep names out of the manager's email.")
+    print("\nUse real names so the app can identify and preserve named participants in the manager's email.")
     while len(config["members"]) < 4:
         name = ask(f"Name of team member {len(config['members']) + 1} of 4")
         if name in [m["name"] for m in config["members"]]:

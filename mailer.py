@@ -1,4 +1,4 @@
-"""Sends the mail from one fixed Gmail account, using a Gmail app password."""
+"""Sends mail from a configured Gmail account using its app password."""
 import os
 import smtplib
 from email.message import EmailMessage
@@ -14,14 +14,24 @@ class SendUncertain(Exception):
 
 
 class Gmail:
+    def __init__(self, address=None, password=None):
+        self._configured_address = address
+        self._configured_password = password
+
     @property
     def address(self):
-        return os.environ.get("GMAIL_ADDRESS", "").strip()
+        address = self._configured_address
+        if address is None:
+            address = os.environ.get("GMAIL_ADDRESS", "")
+        return address.strip()
 
     @property
     def _password(self):
         # Google displays app passwords in groups of four separated by spaces.
-        return "".join(os.environ.get("GMAIL_APP_PASSWORD", "").split())
+        password = self._configured_password
+        if password is None:
+            password = os.environ.get("GMAIL_APP_PASSWORD", "")
+        return "".join(password.split())
 
     @property
     def connected(self):
@@ -45,8 +55,8 @@ class Gmail:
                 server.login(self.address, self._password)
             except (smtplib.SMTPAuthenticationError, smtplib.SMTPServerDisconnected) as e:
                 # Gmail sometimes hangs up on a wrong password instead of answering.
-                raise NotSent("Gmail did not accept the sign-in. GMAIL_APP_PASSWORD must be the 16-letter app password"
-                              " from Google for GMAIL_ADDRESS, not the normal password.") from e
+                raise NotSent("Gmail did not accept the sign-in. Use the 16-letter Google App Password belonging to"
+                              " the configured sender address, not the normal account password.") from e
             except (OSError, smtplib.SMTPException) as e:
                 raise NotSent(f"Could not sign in to Gmail. ({e})") from e
             try:

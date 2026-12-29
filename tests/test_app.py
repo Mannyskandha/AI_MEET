@@ -32,6 +32,7 @@ RESULT = {"rows": [{"project": "Login <API> build", "category": "Web app", "peop
 class FakeSMTP:
     """Stands in for smtp.gmail.com. `mode` is ok, login, hangup, refused, offline or drop."""
     mode, mails = "ok", []
+    expected_credentials = ("team@example.com", "abcdefghijklmnop")
 
     def __init__(self, host, port, timeout):
         assert (host, port) == ("smtp.gmail.com", 465)
@@ -39,7 +40,7 @@ class FakeSMTP:
             raise OSError("no network")
 
     def login(self, user, password):
-        assert (user, password) == ("team@example.com", "abcdefghijklmnop")
+        assert (user, password) == self.expected_credentials
         if self.mode == "login":
             raise smtplib.SMTPAuthenticationError(535, b"bad")
         if self.mode == "hangup":
@@ -109,12 +110,13 @@ def w(tmp_path, monkeypatch):
 
 @pytest.fixture
 def smtp(monkeypatch):
-    """The one sending account is set up."""
+    """The legacy and team-specific sending accounts are set up."""
     monkeypatch.setenv("GMAIL_ADDRESS", "team@example.com")
     monkeypatch.setenv("GMAIL_APP_PASSWORD", "abcd efgh ijkl mnop")
     monkeypatch.setattr(smtplib, "SMTP_SSL", FakeSMTP)
     monkeypatch.setattr(FakeSMTP, "mode", "ok")
     monkeypatch.setattr(FakeSMTP, "mails", [])
+    monkeypatch.setattr(FakeSMTP, "expected_credentials", ("team@example.com", "abcdefghijklmnop"))
     return FakeSMTP
 
 
@@ -221,7 +223,7 @@ def test_without_a_sending_account_gmail_opens_instead(w):
     query = {k: v[0] for k, v in parse_qs(urlsplit(url).query).items()}
     assert url.startswith("https://mail.google.com/mail/?")
     assert query["to"] == "manager@example.com" and reports.long_date(TODAY) in query["su"]
-    assert "2. Cricket automation\nCategory: Cricket | Working on it: Asha Verma, Bilal Khan\nIn progress." in query["body"]
+    assert "2. Cricket automation\nCategory: Cricket\nIn progress." in query["body"]
 
     url = w.login("code-1").get(send_link(page) + "&copied=1").location  # the table is pasted instead
     assert "manager%40example.com" in url and "Cricket" not in url
@@ -259,14 +261,14 @@ def test_gemini_failure_keeps_the_work_and_can_be_retried(w):
     assert 'id="send"' in w.post(w.login("code-0"), "/write")
 
 
-def test_names_and_category_appear_only_for_different_projects(w):
+def test_single_project_has_no_participant_or_category_tag(w):
     w.result = {"rows": RESULT["rows"][:1]}
     page = w.submit(0)
     assert "Working on it" not in page and "Category:" not in page
     w.result = RESULT
     page = w.submit(1)
-    assert "Category: Web app | Working on it: Asha Verma<" in page
-    assert "Category: Cricket | Working on it: Asha Verma, Bilal Khan<" in page
+    assert "Category: Web app<" in page and "Working on it" not in page
+    assert "Category: Cricket<" in page
 
 
 def test_very_long_mail_falls_back_to_pasting():
@@ -311,8 +313,24 @@ def test_a_member_named_in_a_note_is_added_to_that_project():
     result = reports.generate({NAMES[0]: "Built the login API with dev. Asha tested the cricket bot."}, names, client)
     assert "with [member 4]. a colleague tested" in sent["contents"]  # "Asha" fits two members
     assert result["rows"][0]["people"] == ["Asha Verma", "Dev Patel"]  # unknown member numbers are ignored
-    assert result["rows"][0]["progress"] == "Built it with a colleague."
+    assert result["rows"][0]["progress"] == "Built it with Dev Patel."
     assert result["rows"][1]["people"] == ["Asha Verma"]
+
+
+def test_names_mentioned_in_work_remain_in_the_summary():
+    members = ["Nikhil Singh", "Deepak Sharma", "Omkar Manjrekar"]
+    sent = {}
+    rows = [{"project": "SRT order testing", "category": "Testing",
+             "progress": "Today [member 1] and [member 3] connected with operators.",
+             "notes": [1], "members": [3]}]
+    client = fake_gemini(json.dumps({"rows": rows}), sent=sent)
+    work = "Today Nikhil and Omkar connect with operators to test the SRT order."
+
+    result = reports.generate({members[0]: work}, members, client)
+
+    assert "Nikhil" not in sent["contents"] and "Omkar" not in sent["contents"]
+    assert result["rows"][0]["progress"] == "Today Nikhil Singh and Omkar Manjrekar connected with operators."
+    assert result["rows"][0]["people"] == ["Nikhil Singh", "Omkar Manjrekar"]
 
 
 @pytest.mark.parametrize("text,finish", [('{"rows": "cut', "MAX_TOKENS"), ("", "SAFETY"), ("not json", "STOP"),
@@ -363,3 +381,115 @@ def test_bad_key_is_not_retried_on_other_models():
     with pytest.raises(reports.GenerationError, match="API key"):
         reports.generate({NAMES[0]: "x"}, NAMES, flaky_gemini(dict.fromkeys(reports.MODELS, 403), tried))
     assert len(tried) == 1
+
+
+def create_web_team(w, team_name, owner_name, owner_email, manager_email,
+                    sender_email="team@example.com", sender_app_password="abcdefghijklmnop", **members):
+    client = w.app.test_client()
+    client.get("/login")
+    values = {"team_name": team_name, "owner_name": owner_name, "owner_email": owner_email,
+              "manager_name": "Manager", "manager_email": manager_email,
+              "sender_email": sender_email, "sender_app_password": sender_app_password, **members}
+    page = w.post(client, "/teams/create", **values)
+    owner_code = re.search(r"Your access code:</b> <code>([^<]+)", page)[1]
+    with client.session_transaction() as session:
+        team_id = session["team_id"]
+    return client, owner_code, team_id
+
+
+def test_web_teams_invite_members_and_isolate_team_data(w, smtp):
+    owner_a, code_a, team_a = create_web_team(
+        w, "AI Team", "Nikhil", "nikhil@example.com", "manager-a@example.com",
+        member_name="Manish", member_email="manish@example.com")
+    owner_b, code_b, team_b = create_web_team(
+        w, "Design Team", "Rita", "rita@example.com", "manager-b@example.com")
+
+    invite_mail = next(mail for mail in smtp.mails if mail["To"] == "manish@example.com")
+    invite_code = re.search(r"access code:\s*\n\n([A-Za-z0-9_-]+)",
+                            invite_mail.get_body(("plain",)).get_content())[1]
+    member = w.login(invite_code)
+    assert "AI Team" in member.get("/team").get_data(as_text=True)
+    assert member.get("/team/members").status_code == 403
+    with member.session_transaction() as session:
+        csrf = session["csrf"]
+    assert member.post("/team/sender", data={"csrf": csrf, "sender_email": "other@example.com",
+                                              "sender_app_password": "qrstuvwxyzABCDEF"}).status_code == 403
+    assert member.post("/team/manager", data={"csrf": csrf, "manager_name": "Other Manager",
+                                               "manager_email": "other@example.com"}).status_code == 403
+
+    w.post(member, "/team", work="Built the sign-in page")
+    assert w.store.team_day(team_a, TODAY)["submissions"]["Manish"]["work"] == "Built the sign-in page"
+    assert w.store.team_day(team_b, TODAY)["submissions"] == {}
+    assert owner_a.get("/team/members").status_code == 200
+    assert owner_b.get("/team/members").status_code == 200
+    assert code_a != code_b
+
+
+def test_team_member_can_send_only_to_its_saved_manager(w, smtp):
+    smtp.expected_credentials = ("ai-team@example.com", "qrstuvwxyzABCDEF")
+    owner, _, team_id = create_web_team(
+        w, "AI Team", "Nikhil", "nikhil@example.com", "manager@example.com",
+        sender_email="ai-team@example.com", sender_app_password="qrstuvwxyzABCDEF")
+    saved = w.store.team_sender(team_id)
+    assert saved["sender_email"] == "ai-team@example.com"
+    assert "qrstuvwxyzABCDEF" not in saved["password_encrypted"]
+    w.post(owner, "/team", work="Built the sign-in page")
+    mail = w.store.team_day(team_id, TODAY)["mail"]
+    w.post(owner, "/team/send", mail=mail["source_hash"])
+
+    sent = next(mail for mail in smtp.mails
+                if mail["To"] == "manager@example.com" and "Work Update" in mail["Subject"])
+    assert sent["From"] == "AI Team <ai-team@example.com>"
+    assert sent["To"] == "manager@example.com"
+    assert w.store.team_day(team_id, TODAY)["sends"][0]["status"] == "sent"
+
+
+def test_team_owner_can_update_its_sender_credentials(w, smtp):
+    owner, _, team_id = create_web_team(
+        w, "AI Team", "Nikhil", "nikhil@example.com", "manager@example.com")
+    smtp.expected_credentials = ("new-ai-team@example.com", "qrstuvwxyzABCDEF")
+    page = w.post(owner, "/team/sender", sender_email="new-ai-team@example.com",
+                  sender_app_password="qrstuvwxyzABCDEF")
+    assert "sender account was updated" in page
+    assert w.store.team_sender(team_id)["sender_email"] == "new-ai-team@example.com"
+    w.post(owner, "/team/members", name="Deepak", email="deepak@example.com")
+    assert any(mail["To"] == "deepak@example.com" and mail["From"] == "AI Team <new-ai-team@example.com>"
+               for mail in smtp.mails)
+
+
+def test_team_owner_can_update_manager_for_future_team_mail(w, smtp):
+    owner, _, team_id = create_web_team(
+        w, "AI Team", "Nikhil", "nikhil@example.com", "test-manager@example.com")
+    w.post(owner, "/team", work="Completed today's update")
+    original_mail = w.store.team_day(team_id, TODAY)["mail"]
+    w.post(owner, "/team/send", mail=original_mail["source_hash"])
+
+    page = w.post(owner, "/team/manager", manager_name="Mithun Panchal",
+                  manager_email="mithun@example.com")
+    assert "manager details were updated" in page
+    team = w.store.team(team_id)
+    assert (team["manager_name"], team["manager_email"]) == ("Mithun Panchal", "mithun@example.com")
+    assert w.store.team_day(team_id, TODAY)["mail"] is None
+
+    w.post(owner, "/team/write")
+    content = w.store.team_day(team_id, TODAY)["mail"]["content"]
+    assert content["greeting"] == "Dear Mithun Panchal,"
+    w.post(owner, "/team/send", mail=w.store.team_day(team_id, TODAY)["mail"]["source_hash"])
+
+    sent = [mail for mail in smtp.mails if "Work Update" in mail["Subject"]]
+    assert [mail["To"] for mail in sent] == ["test-manager@example.com", "mithun@example.com"]
+    assert "Dear Mithun Panchal" in sent[1].get_body(("plain",)).get_content()
+
+
+def test_team_owner_can_add_and_remove_members(w, smtp):
+    owner, _, team_id = create_web_team(
+        w, "AI Team", "Nikhil", "nikhil@example.com", "manager@example.com")
+    page = w.post(owner, "/team/members", name="Deepak", email="deepak@example.com")
+    code = re.search(r"Access code \(share securely if needed\):\s*<code>([^<]+)",
+                     page)[1]
+    member = w.login(code)
+    assert member.get("/team").status_code == 200
+
+    w.post(owner, "/team/members/remove", email="deepak@example.com")
+    assert w.store.team_member(team_id, "deepak@example.com") is None
+    assert w.login(code).get("/team").location == "/login"

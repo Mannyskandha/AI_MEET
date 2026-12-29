@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Team created{% endblock %}
+{% block main %}
+<section class="card">
+  <h1>{{ team.name }} is ready</h1>
+  <p>Invitations have been sent where possible. Keep your own code safe; it can be used to sign in again.</p>
+  <p class="note"><b>Your access code:</b> <code>{{ owner_code }}</code></p>
+  {% if failed_invites %}
+  <p class="note error">Some invitations could not be emailed. Share these codes securely with the listed members:</p>
+  <ul>
+  {% for invite in failed_invites %}
+    <li>{{ invite.name }} ({{ invite.email }}): <code>{{ invite.code }}</code></li>
+  {% endfor %}
+  </ul>
+  {% endif %}
+  <a class="button primary" href="{{ url_for('team_home') }}">Open your team</a>
+</section>
+{% endblock %}
