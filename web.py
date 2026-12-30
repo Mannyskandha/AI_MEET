@@ -20,7 +20,15 @@ MAX_WORK = 8000
 UNDO_SECONDS = 20  # how long a mail waits before it really goes, so it can be undone
 
 
-def create_app(config, store, gmail, generate=reports.generate, undo_seconds=UNDO_SECONDS):
+def progress(names, submissions, mail):
+    """Who wrote today, who is covered by someone else's note, and who is still missing."""
+    named = reports.covered(mail["content"]) if mail else set()
+    return {"submitted": [m for m in names if m in submissions],
+            "covered": [m for m in names if m not in submissions and m in named],
+            "waiting": [m for m in names if m not in submissions and m not in named]}
+
+
+def create_app(config, store, gmail, generate=reports.generate, undo_seconds=UNDO_SECONDS, extend=reports.extend):
     # Vercel serves public/ itself; on this computer Flask serves the same files.
     app = Flask(__name__, static_folder="public/static", static_url_path="/static")
     app.config.update(SECRET_KEY=config["secret_key"], SESSION_COOKIE_HTTPONLY=True,
@@ -85,6 +93,69 @@ def create_app(config, store, gmail, generate=reports.generate, undo_seconds=UND
         except reports.GenerationError as e:
             flash(f"The mail was not updated. {e}", "error")
 
+    def take_update(name, load, save_work, rewrite, source_hash, save_mail, names):
+        """Save a member's note from the form, then bring the mail up to date.
+
+        Add, and a member's first note, put only the new text into the mail, so the rest of the mail keeps its words
+        and any edits. Update replaces the member's note, so the whole mail is written again.
+        """
+        work = request.form.get("work", "").replace("\r\n", "\n").strip()
+        day = load()
+        mine = day["submissions"].get(name)
+        adding = request.form.get("action") == "add" and mine
+        full = f"{mine['work']}\n\n{work}" if adding else work
+        if not work or len(full) > MAX_WORK:
+            flash(f"Write your work in 1 to {MAX_WORK:,} characters." if not adding else
+                  f"There is no room to add this: your work for today can be at most {MAX_WORK:,} characters.", "error")
+            return
+        if mine and full == mine["work"]:
+            return rewrite()  # nothing new; this only writes a mail that is missing
+        save_work(full)
+        if not day["mail"] or (mine and not adding):
+            return rewrite()
+        # The work the new mail covers. If anyone else's work differs from this when it is saved, it is not saved.
+        seen = source_hash({**day["submissions"], name: {"work": full}})
+        try:
+            content = extend(day["mail"]["content"], {name: work}, names)
+        except reports.GenerationError as e:
+            return flash(f"The mail was not updated. {e}", "error")
+        if not save_mail(content, seen):  # someone else changed their work meanwhile, so write it all with theirs
+            rewrite()
+
+    def edit(load, save, back):
+        mail = load()["mail"]
+        if not mail or mail["source_hash"] != request.form.get("mail"):
+            flash("Not saved: the team's work changed after you opened the page. Check the latest mail.", "error")
+        else:
+            content = reports.edited(mail["content"], request.form)
+            if not content["rows"]:
+                flash("Not saved: the mail needs at least one project.", "error")
+            elif save(mail["source_hash"], content):
+                flash("Your changes to the mail are saved.", "success")
+            else:
+                flash("Not saved: the mail is being sent or was already sent.", "error")
+        return redirect(url_for(back))
+
+    def reset(load, write, save, clear, back):
+        """Write the mail again from everyone's work, dropping edits, or clear the whole day."""
+        seen, day = request.form.get("mail", ""), load()
+        if not day["mail"] or day["mail"]["source_hash"] != seen:
+            flash("Not reset: the team's work changed after you opened the page. Check the latest mail.", "error")
+        elif request.form.get("what") == "all":
+            if clear(seen):
+                flash("Today's mail and everyone's updates are cleared.", "success")
+            else:
+                flash("Not cleared: the work changed or the mail is being sent.", "error")
+        else:
+            try:  # the current mail stays until the new one is ready
+                if save(seen, write(day["submissions"])):
+                    flash("The mail is written again from everyone's updates.", "success")
+                else:
+                    flash("Not reset: the work changed, or the mail is being sent or was already sent.", "error")
+            except reports.GenerationError as e:
+                flash(f"The mail was not reset. {e}", "error")
+        return redirect(url_for(back))
+
     @app.route("/login", methods=["GET", "POST"])
     def login():
         if request.method == "POST":
@@ -116,12 +187,9 @@ def create_app(config, store, gmail, generate=reports.generate, undo_seconds=UND
             return redirect(url_for("team_home"))
         date = today()
         if request.method == "POST":
-            work = request.form.get("work", "").replace("\r\n", "\n").strip()
-            if not work or len(work) > MAX_WORK:
-                flash(f"Write your work in 1 to {MAX_WORK:,} characters.", "error")
-            else:
-                store.save_submission(date, session["name"], work)
-                write_mail(date)
+            take_update(session["name"], lambda: store.day(date),
+                        lambda work: store.save_submission(date, session["name"], work), lambda: write_mail(date),
+                        store.source_hash, lambda content, seen: store.save_mail(date, content, seen), members)
             return redirect(url_for("home"))
         data = store.day(date)
         submissions, mail, sends = data["submissions"], data["mail"], data["sends"]
@@ -129,8 +197,7 @@ def create_app(config, store, gmail, generate=reports.generate, undo_seconds=UND
         this = next((s for s in sends if mail and s["source_hash"] == mail["source_hash"]), None)
         return render_template(
             "home.html", day=reports.long_date(date), work=mine["work"] if mine else "", max_work=MAX_WORK,
-            submitted=[m for m in members if m in submissions], waiting=[m for m in members if m not in submissions],
-            mail=mail, html=reports.render_html(mail["content"]) if mail else "", recipient=config["manager_email"],
+            **progress(members, submissions, mail), mail=mail, html=reports.render_html(mail["content"], editable=True) if mail else "", recipient=config["manager_email"],
             sender=gmail.address if gmail.connected else "", this=this, undo_seconds=undo_seconds,
             earlier=next((s for s in sends if s["status"] == "sent" and s is not this), None))
 
@@ -140,6 +207,25 @@ def create_app(config, store, gmail, generate=reports.generate, undo_seconds=UND
             return redirect(url_for("team_write"))
         write_mail(today())
         return redirect(url_for("home"))
+
+    @app.post("/edit")
+    def edit_mail():
+        if session.get("team_id"):
+            return redirect(url_for("team_home"))
+        date = today()
+        return edit(lambda: store.day(date), lambda seen, content: store.edit_mail(date, seen, content), "home")
+
+    @app.post("/reset")
+    def reset_mail():
+        if session.get("team_id"):
+            return redirect(url_for("team_home"))
+        date = today()
+
+        def write(submissions):
+            result = generate({m: s["work"] for m, s in submissions.items()}, members)
+            return reports.new_content(result, date, config)
+        return reset(lambda: store.day(date), write, lambda seen, content: store.edit_mail(date, seen, content),
+                     lambda seen: store.clear_day(date, seen), "home")
 
     @app.post("/send")
     def send():
@@ -202,7 +288,7 @@ def create_app(config, store, gmail, generate=reports.generate, undo_seconds=UND
             deployment = os.environ.get("VERCEL_URL", "").strip()
             base_url = f"https://{deployment}" if deployment else "http://localhost:8000"
         login_url = base_url.rstrip("/") + url_for("login")
-        subject = f"Join {team['name']} on Daily Team Mail"
+        subject = f"Join {team['name']} on StandupMail"
         text = (f"Hello {name},\n\nYou have been invited to join {team['name']}.\n"
                 f"Sign in at {login_url} with this access code:\n\n{code}\n")
         html = (f"<p>Hello {escape(name)},</p><p>You have been invited to join "
@@ -303,12 +389,11 @@ def create_app(config, store, gmail, generate=reports.generate, undo_seconds=UND
         team_members = store.team_members(team_id)
         names = [m["name"] for m in team_members]
         if request.method == "POST":
-            work = request.form.get("work", "").replace("\r\n", "\n").strip()
-            if not work or len(work) > MAX_WORK:
-                flash(f"Write your work in 1 to {MAX_WORK:,} characters.", "error")
-            else:
-                store.save_team_submission(team_id, date, session["name"], work)
-                team_write_mail(team_id, date)
+            take_update(session["name"], lambda: store.team_day(team_id, date),
+                        lambda work: store.save_team_submission(team_id, date, session["name"], work),
+                        lambda: team_write_mail(team_id, date),
+                        lambda submissions: store.team_source_hash(team_id, submissions),
+                        lambda content, seen: store.save_team_mail(team_id, date, content, seen), names)
             return redirect(url_for("team_home"))
 
         data = store.team_day(team_id, date)
@@ -318,9 +403,8 @@ def create_app(config, store, gmail, generate=reports.generate, undo_seconds=UND
         sender_account = sender_for_team(team_id)
         return render_template(
             "team_home.html", day=reports.long_date(date), work=mine["work"] if mine else "",
-            max_work=MAX_WORK, submitted=[m for m in names if m in submissions],
-            waiting=[m for m in names if m not in submissions], mail=mail,
-            html=reports.render_html(mail["content"]) if mail else "",
+            max_work=MAX_WORK, **progress(names, submissions, mail), mail=mail,
+            html=reports.render_html(mail["content"], editable=True) if mail else "",
             recipient=g.team["manager_email"],
             sender=sender_account.address if sender_account.connected else "",
             this=this, undo_seconds=undo_seconds,
@@ -331,6 +415,24 @@ def create_app(config, store, gmail, generate=reports.generate, undo_seconds=UND
     def team_write():
         team_write_mail(session["team_id"], today())
         return redirect(url_for("team_home"))
+
+    @app.post("/team/edit")
+    def team_edit_mail():
+        team_id, date = session["team_id"], today()
+        return edit(lambda: store.team_day(team_id, date),
+                    lambda seen, content: store.edit_team_mail(team_id, date, seen, content), "team_home")
+
+    @app.post("/team/reset")
+    def team_reset_mail():
+        team_id, date = session["team_id"], today()
+
+        def write(submissions):
+            result = generate({m: s["work"] for m, s in submissions.items()},
+                              [m["name"] for m in store.team_members(team_id)])
+            return reports.new_content(result, date, {"team_name": g.team["name"], "manager_name": g.team["manager_name"]})
+        return reset(lambda: store.team_day(team_id, date), write,
+                     lambda seen, content: store.edit_team_mail(team_id, date, seen, content),
+                     lambda seen: store.clear_team_day(team_id, date, seen), "team_home")
 
     @app.post("/team/send")
     def team_send():

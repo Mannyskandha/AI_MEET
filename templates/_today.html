@@ -1,0 +1,121 @@
+{# The day's page, shared by the single-team and multi-team versions. Each passes its own page addresses. #}
+{% macro today_page(send, undo, compose, write, edit, reset) %}
+<div class="page-head">
+  <div>
+    <p class="eyebrow">Daily standup</p>
+    <h1 class="page-title">{{ day }}</h1>
+  </div>
+  {% if is_owner %}<a class="button" href="{{ url_for('manage_team_members') }}">Manage team members</a>{% endif %}
+</div>
+
+<section class="card">
+  <div class="card-head">
+    <span class="badge-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></span>
+    <div>
+      <h2>Your update</h2>
+      <p class="muted">The team mail updates when you submit.</p>
+    </div>
+  </div>
+  <form method="post" data-busy="Writing the mail…">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="update">
+    <label for="work" class="hint">Write the project or sport, what you did, what is left and any problem. You can include colleagues' work too, for example "Nikhil and I added rules for cricket events, and Deepak tested the Nemotron model".</label>
+    <textarea id="work" name="work" rows="6" maxlength="{{ max_work }}" required
+      placeholder="Example: Cricket automation – connected two more LLM models and compared their answers. Testing is left. Waiting for the new API key.">{{ work }}</textarea>
+    <div class="actions">
+      <button class="primary">{{ 'Update' if work else 'Submit' }}</button>
+      {% if work %}<button type="button" id="add-task" aria-expanded="false" aria-controls="add-task-form">+ Add task</button>
+      <span class="muted">Update writes the whole mail again. Add task keeps it and adds to it.</span>{% endif %}
+    </div>
+  </form>
+  {% if work %}
+  <form method="post" id="add-task-form" data-busy="Adding…" hidden>
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="add">
+    <label for="new-task">New task</label>
+    <textarea id="new-task" name="work" rows="3" maxlength="{{ max_work }}" required
+      placeholder="Example: Football – recorded clips from two matches for the highlight model."></textarea>
+    <div class="actions"><button class="primary">Add to mail</button> <button type="button" class="ghost" id="cancel-task">Cancel</button></div>
+  </form>
+  {% endif %}
+</section>
+
+{% if submitted %}
+<section class="card">
+  <div class="card-head">
+    <span class="badge-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg></span>
+    <div>
+      <h2>Team mail</h2>
+      <p class="muted">Who is in today's mail</p>
+    </div>
+  </div>
+  <ul class="people">
+    {% for m in submitted %}<li class="chip ok">{{ m }} <small>wrote</small></li>{% endfor %}
+    {% for m in covered %}<li class="chip info">{{ m }} <small>covered by a colleague</small></li>{% endfor %}
+    {% for m in waiting %}<li class="chip wait">{{ m }} <small>waiting</small></li>{% endfor %}
+  </ul>
+  {% if mail %}
+  <div class="email">
+    <dl class="mail"><dt>To</dt><dd>{{ recipient }}</dd><dt>Subject</dt><dd><span data-field="subject">{{ mail.content.subject }}</span></dd></dl>
+    <div id="mail">{{ html|safe }}</div>
+  </div>
+  {% set editable = not (this and this.status in ('waiting', 'sending', 'sent', 'unsure')) %}
+  <div class="mail-tools">
+  {% if editable %}
+  <form method="post" action="{{ url_for(edit) }}" id="edit-form" class="edit-bar">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="mail" value="{{ mail.source_hash }}">
+    <button type="button" id="edit-mail">Edit mail</button>
+    <button class="primary" id="save-mail" hidden>Save changes</button>
+    <button type="button" class="ghost" id="cancel-edit" hidden>Cancel</button>
+    <span class="muted" id="edit-help" hidden>Click any text in the mail and type. Clear a project's name or description to remove it.</span>
+  </form>
+  {% endif %}
+  {% if editable %}
+  <form method="post" action="{{ url_for(reset) }}" class="mail-reset" data-busy="Writing the mail…" data-confirm="Write the mail again from everyone's updates? Edits made to the mail will be lost.">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="mail" value="{{ mail.source_hash }}">
+    <button>Rewrite mail</button>
+  </form>
+  {% endif %}
+  {% if not (this and this.status in ('waiting', 'sending')) %}
+  <form method="post" action="{{ url_for(reset) }}" class="mail-reset" data-busy="Clearing…" data-confirm="Clear today's mail and the updates of everyone who wrote today ({{ submitted|join(', ') }})? This cannot be undone.">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="mail" value="{{ mail.source_hash }}"><input type="hidden" name="what" value="all">
+    <button class="danger">Clear all</button>
+  </form>
+  {% endif %}
+  </div>
+  {% if earlier %}<p class="note">A mail was already sent today at {{ earlier.at[11:16] }}. The work changed after that, so this is an updated mail.</p>{% endif %}
+  {% if this and this.status == 'sent' %}
+  <p class="note ok">Sent to {{ this.recipient }} from {{ this.sender }} at {{ this.at[11:16] }} by {{ this.member }}.</p>
+  {% elif this and this.status == 'waiting' %}
+  <form method="post" action="{{ url_for(undo) }}" class="note">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="mail" value="{{ mail.source_hash }}">
+    <span>{{ this.member }} is sending this mail. It goes to Gmail {{ undo_seconds }} seconds after {{ this.at[11:19] }}.</span>
+    <button>Undo</button>
+  </form>
+  {% elif this and this.status == 'sending' %}
+  <p class="note">The mail is being sent. Reload the page in a moment.</p>
+  {% elif sender %}
+  {% if this and this.status == 'undone' %}<p class="note">{{ this.member }} pressed Undo at {{ this.at[11:16] }}. The mail was not sent.</p>{% endif %}
+  {% if this and this.status == 'failed' %}<p class="note error">The mail was not sent. {{ this.error }}</p>{% endif %}
+  {% if this and this.status == 'unsure' %}<p class="note error">{{ this.error }} It may have gone out. Check the Sent folder of {{ sender }}, and send again only if it is not there.</p>{% endif %}
+  <form method="post" action="{{ url_for(send) }}" class="actions" data-busy="Sending…" data-undo="{{ undo_seconds }}" data-confirm="{% if waiting %}No update from {{ waiting|join(', ') }}. Send the mail without them?{% else %}Send this mail now?{% endif %}&#10;&#10;To: {{ recipient }}&#10;From: {{ sender }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="mail" value="{{ mail.source_hash }}">
+    {% if this and this.status == 'unsure' %}<input type="hidden" name="checked" value="1">{% endif %}
+    <button class="primary">{{ 'Send Again' if this and this.status != 'undone' else 'Send Mail' }}</button> <span class="muted">from {{ sender }}</span>
+  </form>
+  <form method="post" action="{{ url_for(undo) }}" id="undo" class="note" hidden>
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="mail" value="{{ mail.source_hash }}">
+    <span>Sending in <b id="countdown">{{ undo_seconds }}</b> seconds.</span> <button disabled>Undo</button>
+  </form>
+  {% else %}
+  <p class="note">The table is copied when you click Send Mail. In Gmail, click inside the empty message and press <b>Ctrl+V</b>, then press Send.</p>
+  <a class="button primary" id="send" href="{{ url_for(compose, mail=mail.source_hash) }}" target="_blank" rel="noopener">Send Mail</a>
+  {% endif %}
+  {% else %}
+  <form method="post" action="{{ url_for(write) }}" data-busy="Writing the mail…">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <p class="muted">The mail does not include the latest work yet.</p>
+    <button class="primary">Write Mail</button>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
+{% endmacro %}

@@ -1,4 +1,4 @@
-# Daily Team Mail
+# StandupMail
 
 Team members write their work for the day. Gemini turns it into one mail to the manager, sent from that team's
 configured email account.
@@ -97,12 +97,23 @@ app on your computer keep separate data.
 ## Daily use
 
 1. Each member signs in, writes their work and selects **Submit**. The team mail updates each time.
-   The summary preserves names explicitly mentioned in updates. For multiple projects, each row includes its category.
-2. Any member selects **Send Mail** and confirms. The mail goes to the manager from that team's configured sender account.
+   **Add task** opens a box for one more piece of work. It is added to its project, and everything
+   already in the mail keeps its words. **Update** replaces your text and writes the whole mail again, which also drops edits to the mail.
+   The mail lists the work by category, such as Cricket or AI models. Under each project it names the contributors
+   and describes all their work in one paragraph. An update can name colleagues, as in "I added rules for cricket events with Nikhil, and
+   Deepak tested the Nemotron model": they are added to that work, so one member can write the whole team's update.
+   Names typed with one letter wrong or two swapped, such as "depak", are still recognised.
+   Each project is described in one or two sentences, using only what the updates say.
+2. To change the wording, select **Edit mail**, click any text in the mail, type, and select **Save changes**. Clearing
+   a project's name or description removes the project. A mail that was sent can no longer be edited.
+   **Rewrite mail** writes it again from everyone's updates and drops the edits. **Clear all** deletes today's mail and
+   everyone's updates, so the day starts empty.
+3. Any member selects **Send Mail** and confirms. The mail goes to the manager from that team's configured sender account.
    It waits 20 seconds first: until then any member can select **Undo** and nothing is sent. A mail that has gone
    cannot be taken back.
-   If someone is on leave or has not updated, the app names them and asks whether to send without them.
-3. The page then shows when it was sent and by whom. The same mail cannot be sent twice. If someone changes their work
+   If someone has not updated and no colleague's update mentions them, the app names them and asks whether to send
+   without them.
+4. The page then shows when it was sent and by whom. The same mail cannot be sent twice. If someone changes their work
    afterwards, an updated mail can be sent.
 
 For the existing single-team configuration, if its sender credentials are not set, **Send Mail** opens Gmail in the

@@ -24,9 +24,10 @@ TODAY = today()
 NAMES = ["Asha Verma", "Bilal Khan", "Chitra Nair", "Dev Patel"]
 CONFIG = {"team_name": "AI Team", "manager_name": "Manager", "manager_email": "manager@example.com",
           "secret_key": "test", "members": [{"name": n, "code": f"code-{i}"} for i, n in enumerate(NAMES)]}
-RESULT = {"rows": [{"project": "Login <API> build", "category": "Web app", "people": NAMES[:1], "progress": "Finished."},
-                   {"project": "Cricket automation", "category": "Cricket", "people": NAMES[:2],
-                    "progress": "In progress."}]}
+RESULT = {"rows": [
+    {"category": "Web app", "project": "Login <API> build", "people": NAMES[:1], "work": "Finished."},
+    {"category": "Cricket", "project": "Cricket automation", "people": NAMES[:2],
+     "work": "Built the bot. Testing is in progress."}]}
 
 
 class FakeSMTP:
@@ -65,7 +66,7 @@ class World:
             for table in ("submissions", "mails", "sends"):
                 db.execute(f"DELETE FROM {table}")
         self.result, self.calls, self.during = RESULT, [], None
-        self.app = create_app(CONFIG, self.store, Gmail(), generate=self.generate, undo_seconds=0)
+        self.app = create_app(CONFIG, self.store, Gmail(), generate=self.generate, undo_seconds=0, extend=self.extend)
 
     def generate(self, works, members):
         self.calls.append(list(works.values()))
@@ -74,6 +75,17 @@ class World:
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
+
+    def extend(self, content, works, members):
+        """Adds each new note as its own project."""
+        self.calls.append(("add", list(works.values())))
+        if self.during:
+            self.during()
+        if isinstance(self.result, Exception):
+            raise self.result
+        return {**content, "rows": content["rows"] + [
+            {"category": "Extra", "project": "Added task", "people": [n], "work": t}
+            for n, t in works.items()]}
 
     def login(self, code):
         client = self.app.test_client()
@@ -86,8 +98,8 @@ class World:
             data["csrf"] = s.get("csrf", "")
         return client.post(url, data=data, follow_redirects=True).get_data(as_text=True)
 
-    def submit(self, i, work="Built the login API"):
-        return self.post(self.login(f"code-{i}"), "/", work=work)
+    def submit(self, i, work="Built the login API", action="update"):
+        return self.post(self.login(f"code-{i}"), "/", work=work, action=action)
 
 
     def send(self, i=0, **data):
@@ -209,13 +221,18 @@ def test_a_sent_mail_cannot_be_undone(w, smtp):
     assert w.store.day(TODAY)["sends"][0]["status"] == "sent"
 
 
+def chips(page):
+    """Who is in today's mail, as (state, name) pairs."""
+    return re.findall(r'<li class="chip (\w+)">([^<]+) <small>', page)
+
+
 def send_link(page):
     return re.search(r'id="send" href="([^"]+)"', page)[1]
 
 
 def test_without_a_sending_account_gmail_opens_instead(w):
     page = w.submit(0)
-    assert "Still waiting for Bilal Khan, Chitra Nair, Dev Patel" in page
+    assert chips(page) == [("ok", "Asha Verma"), ("info", "Bilal Khan"), ("wait", "Chitra Nair"), ("wait", "Dev Patel")]
     assert re.findall(r"<th [^>]*>(.*?)</th>", page) == ["Today's Work"]
     assert "Login &lt;API&gt; build" in page and "<API>" not in page
 
@@ -223,7 +240,8 @@ def test_without_a_sending_account_gmail_opens_instead(w):
     query = {k: v[0] for k, v in parse_qs(urlsplit(url).query).items()}
     assert url.startswith("https://mail.google.com/mail/?")
     assert query["to"] == "manager@example.com" and reports.long_date(TODAY) in query["su"]
-    assert "2. Cricket automation\nCategory: Cricket\nIn progress." in query["body"]
+    assert ("CRICKET\n2. Cricket automation\nContributors: Asha Verma, Bilal Khan\n"
+            "Built the bot. Testing is in progress.") in query["body"]
 
     url = w.login("code-1").get(send_link(page) + "&copied=1").location  # the table is pasted instead
     assert "manager%40example.com" in url and "Cricket" not in url
@@ -231,9 +249,96 @@ def test_without_a_sending_account_gmail_opens_instead(w):
 
 def test_each_submission_updates_the_mail_with_everyones_work(w):
     w.submit(0, "a")
-    w.submit(1, "b")
+    w.submit(1, "b")  # a first note only adds to the mail
     w.submit(1, "b")  # nothing changed, so Gemini is not asked again
-    assert w.calls == [["a"], ["a", "b"]]
+    w.submit(1, "c")  # changing a note writes the whole mail again
+    assert w.calls == [["a"], ("add", ["b"]), ["a", "c"]]
+
+
+def test_add_task_keeps_the_rest_of_the_mail_and_its_edits(w):
+    w.submit(0)
+    mail = w.store.day(TODAY)["mail"]
+    page = w.post(w.login("code-1"), "/edit", mail=mail["source_hash"], **{"work-1": "Built the bot and tested it."})
+    assert "Your changes to the mail are saved." in page
+    page = w.submit(0, "Fixed the cricket ads.", action="add")
+    assert w.calls[-1] == ("add", ["Fixed the cricket ads."])
+    assert w.store.day(TODAY)["submissions"][NAMES[0]]["work"] == "Built the login API\n\nFixed the cricket ads."
+    html = re.sub(r"</?span[^>]*>", "", page[page.index('id="mail"'):])
+    assert "Built the bot and tested it." in html and "3. Added task" in html and "Fixed the cricket ads." in html
+    assert "Add task</button>" in page and "Update</button>" in page
+    assert re.search(r'id="add-task-form"[^>]* hidden>', page)  # opens only from the button
+
+
+def test_update_writes_the_whole_mail_again(w):
+    w.submit(0)
+    w.submit(0, "Rewritten work")
+    assert w.calls == [["Built the login API"], ["Rewritten work"]]
+
+
+def test_work_added_while_someone_else_submits_is_all_written_again(w):
+    w.submit(0)
+    def second_member():
+        w.during = None
+        w.store.save_submission(TODAY, NAMES[2], "late work")
+    w.during = second_member
+    w.submit(1, "b")
+    assert w.calls[1] == ("add", ["b"]) and sorted(w.calls[2]) == ["Built the login API", "b", "late work"]
+    assert w.store.day(TODAY)["mail"]  # the rewrite covers all three
+
+
+def test_the_mail_can_be_edited_before_sending(w, smtp):
+    w.submit(0)
+    mail = w.store.day(TODAY)["mail"]["source_hash"]
+    w.post(w.login("code-1"), "/edit", mail=mail, subject="New\nsubject", **{
+        "work-1": "Built the <b>bot</b>.", "people-1": "Asha Verma, Chitra Nair", "category-1": "Sports", "project-0": ""})
+    content = w.store.day(TODAY)["mail"]["content"]
+    assert content["subject"] == "New subject" and [r["project"] for r in content["rows"]] == ["Cricket automation"]
+    assert content["rows"] == [{"category": "Sports", "project": "Cricket automation",
+                                "people": ["Asha Verma", "Chitra Nair"], "work": "Built the <b>bot</b>."}]
+    page = w.login("code-0").get("/").get_data(as_text=True)
+    assert "Built the &lt;b&gt;bot&lt;/b&gt;." in page and ("info", "Chitra Nair") in chips(page)
+    w.send(0)
+    [sent] = smtp.mails
+    assert "data-field" not in sent.get_body(("html",)).get_content()  # only the page has the editing marks
+    assert sent["Subject"] == "New subject" and "Login" not in sent.get_body(("plain",)).get_content()
+    assert "already sent" in w.post(w.login("code-1"), "/edit", mail=mail, subject="Too late")
+    assert "Edit mail" not in w.login("code-0").get("/").get_data(as_text=True)
+
+
+def test_rewrite_drops_edits_but_keeps_the_mail_if_gemini_fails(w):
+    w.submit(0)
+    seen = w.store.day(TODAY)["mail"]["source_hash"]
+    client = w.login("code-1")
+    w.post(client, "/edit", mail=seen, subject="Edited")
+    w.result = reports.GenerationError("Busy.")
+    assert "The mail was not reset. Busy." in w.post(client, "/reset", mail=seen)
+    assert w.store.day(TODAY)["mail"]["content"]["subject"] == "Edited"
+    w.result = RESULT
+    assert "written again" in w.post(client, "/reset", mail=seen)
+    assert w.store.day(TODAY)["mail"]["content"]["subject"] != "Edited" and w.store.day(TODAY)["submissions"]
+
+
+def test_clear_all_empties_the_day_only_from_an_up_to_date_page(w, smtp):
+    w.submit(0)
+    old = w.store.day(TODAY)["mail"]["source_hash"]
+    w.submit(1, "b")
+    client = w.login("code-0")
+    assert "Not reset" in w.post(client, "/reset", mail=old, what="all") and len(w.store.day(TODAY)["submissions"]) == 2
+    seen = w.store.day(TODAY)["mail"]["source_hash"]
+    w.store.claim_send(TODAY, seen, NAMES[0], "a", "b", False)
+    assert "Not cleared" in w.post(client, "/reset", mail=seen, what="all")
+    w.store.undo_send(TODAY, seen, NAMES[0])
+    page = w.post(client, "/reset", mail=seen, what="all")
+    day = w.store.day(TODAY)
+    assert "are cleared" in page and not day["submissions"] and not day["mail"] and "Team mail" not in page
+
+
+def test_an_outdated_page_cannot_overwrite_the_mail(w):
+    w.submit(0)
+    old = w.store.day(TODAY)["mail"]["source_hash"]
+    w.submit(1, "b")
+    assert "work changed" in w.post(w.login("code-1"), "/edit", mail=old, subject="Old")
+    assert w.store.day(TODAY)["mail"]["content"]["subject"] != "Old"
 
 
 def test_an_outdated_page_cannot_send_the_old_mail(w):
@@ -261,14 +366,31 @@ def test_gemini_failure_keeps_the_work_and_can_be_retried(w):
     assert 'id="send"' in w.post(w.login("code-0"), "/write")
 
 
-def test_single_project_has_no_participant_or_category_tag(w):
-    w.result = {"rows": RESULT["rows"][:1]}
+def test_mail_groups_projects_by_category_and_shows_contributors(w):
+    w.result = {"rows": [RESULT["rows"][1], RESULT["rows"][0], {**RESULT["rows"][1], "project": "Cricket ads"}]}
     page = w.submit(0)
-    assert "Working on it" not in page and "Category:" not in page
-    w.result = RESULT
-    page = w.submit(1)
-    assert "Category: Web app<" in page and "Working on it" not in page
-    assert "Category: Cricket<" in page
+    html = re.sub(r"</?span[^>]*>", "", page[page.index('id="mail"'):])
+    assert html.index("Cricket</b>") < html.index("1. Cricket automation") < html.index("2. Cricket ads")
+    assert html.index("2. Cricket ads") < html.index("Web app</b>") < html.index("3. Login")
+    assert html.count("Cricket</b>") == 1 and "Contributors: Asha Verma, Bilal Khan" in html
+    assert "Built the bot. Testing is in progress." in html and "Asha Verma:" not in html  # names only as contributors
+
+
+def test_editing_a_heading_changes_every_project_under_it():
+    rows = [RESULT["rows"][1], {**RESULT["rows"][1], "project": "Cricket ads"}, RESULT["rows"][0]]
+    content = reports.new_content({"rows": rows}, TODAY, CONFIG)
+    page = reports.render_html(content, editable=True)
+    assert page.count('data-field="category-') == 2 and 'data-field="category-0"' in page
+    changed = reports.edited(content, {"category-0": "IPL", "work-1": "One.\r\nTwo.", "work-2": " "})
+    assert [(r["category"], r["project"]) for r in changed["rows"]] == [("IPL", "Cricket automation"), ("IPL", "Cricket ads")]
+    assert changed["rows"][1]["work"] == "One.\nTwo." and changed["subject"] == content["subject"]
+
+
+def test_members_covered_by_a_colleague_are_not_waited_for(w, smtp):
+    w.result = {"rows": [{**RESULT["rows"][0], "people": NAMES[1:4]}]}
+    page = w.submit(0)
+    assert chips(page) == [("ok", "Asha Verma"), ("info", "Bilal Khan"), ("info", "Chitra Nair"), ("info", "Dev Patel")]
+    assert "No update from" not in page and "Send this mail now?" in page
 
 
 def test_very_long_mail_falls_back_to_pasting():
@@ -294,43 +416,83 @@ def fake_gemini(text, finish="STOP", sent=None):
     return SimpleNamespace(models=SimpleNamespace(generate_content=generate_content))
 
 
+def gemini_rows(*rows):
+    return json.dumps({"rows": [{"category": c, "project": p, "members": m, "work": t} for c, p, m, t in rows]})
+
+
 def test_ai_request_is_anonymous_and_uses_the_schema():
     sent = {}
-    row = {"project": "Login API", "category": "Web app", "progress": "Started."}
-    client = fake_gemini(json.dumps({"rows": [{**row, "notes": [2, 2, 9, 0], "members": []}]}), sent=sent)
+    client = fake_gemini(gemini_rows(("Web app", "Login API", [4, 2, 9, 0], "Started.")), sent=sent)
     result = reports.generate({NAMES[0]: "On leave", NAMES[3]: "Paired with bilal on the API"}, NAMES, client)
-    assert result["rows"] == [{**row, "people": ["Dev Patel"]}]  # unknown note numbers are ignored
+    assert result["rows"] == [{"category": "Web app", "project": "Login API", "people": ["Bilal Khan", "Dev Patel"],
+                               "work": "Started."}]  # 9, 0 ignored
+    assert '<note number="2" writer="[member 4]">\nPaired with [member 2] on the API' in sent["contents"]
     assert not any(p.lower() in str(sent).lower() for p in ("Asha", "Bilal", "Patel")) and sent["config"].response_schema is reports.TeamReport
 
 
-def test_a_member_named_in_a_note_is_added_to_that_project():
+def test_names_are_found_with_a_typo_but_unclear_ones_are_not_guessed():
+    members = [*NAMES, "Asha Rao", "Deepak Sharma"]
+    note = "With depak and dev on cricket. Asha tested it. Chitra and Bilal helped. Updated the depot list."
+    assert reports._hide_names(note, members) == ("With [member 6] and [member 4] on cricket. a colleague tested it. "
+                                                  "[member 3] and [member 2] helped. Updated the depot list.")
+
+
+def test_names_with_two_letters_swapped_are_found():
+    members = ["Nikhil Singh", "Omkar Manjrekar"]
+    assert reports._hide_names("nihkil and omakr on the sheet", members) == "[member 1] and [member 2] on the sheet"
+    assert not reports._one_typo("nihkli", "nikhil") and not reports._one_typo("nikhil", "nikhil")
+
+
+@pytest.mark.parametrize("work,writer", [
+    ("bilal and chitra working on the slate", "not a contributor"), ("bilal is on the slate, I test it", "[member 1]"),
+    ("working on the slate with bilal", "[member 1]"), ("bilal's slate is fixed", "[member 1]"),
+    ("Asha working on the slate", "not a contributor")])  # named in the note, so still listed
+def test_a_note_only_about_colleagues_does_not_name_its_writer(work, writer):
+    assert f'writer="{writer}"' in reports._notes({NAMES[0]: work}, NAMES)
+
+
+def test_one_member_can_write_the_whole_teams_work():
+    members = ["Manish Gawli", "Deepak Sharma", "Nikhil Singh", "Omkar Manjrekar"]
     sent = {}
-    rows = [{"project": "Login API", "category": "Web app", "progress": "Built it with [member 4].", "notes": [1],
-             "members": [4, 1, 9]},
-            {"project": "Cricket bot", "category": "Cricket", "progress": "Tested.", "notes": [1], "members": []}]
-    client = fake_gemini(json.dumps({"rows": rows}), sent=sent)
-    names = [*NAMES, "Asha Rao"]
-    result = reports.generate({NAMES[0]: "Built the login API with dev. Asha tested the cricket bot."}, names, client)
-    assert "with [member 4]. a colleague tested" in sent["contents"]  # "Asha" fits two members
-    assert result["rows"][0]["people"] == ["Asha Verma", "Dev Patel"]  # unknown member numbers are ignored
-    assert result["rows"][0]["progress"] == "Built it with Dev Patel."
-    assert result["rows"][1]["people"] == ["Asha Verma"]
+    client = fake_gemini(gemini_rows(
+        ("Cricket", "Cricket ad triggering", [1, 3, 2], "Added rules for cricket events. Detected sixes."),
+        ("AI models", "Nemotron VLM testing", [4, 3], "Tested its accuracy with [member 3].")), sent=sent)
+    note = "I am on cricket rules with nikhil, deepak detects sixes, omkar tests nemotron with nikhil"
+    result = reports.generate({members[0]: note}, members, client)
+    assert "I am on cricket rules with [member 3], [member 2] detects sixes, [member 4]" in sent["contents"]
+    assert [r["people"] for r in result["rows"]] == [["Manish Gawli", "Deepak Sharma", "Nikhil Singh"],
+                                                     ["Nikhil Singh", "Omkar Manjrekar"]]
+    assert result["rows"][1]["work"] == "Tested its accuracy with Nikhil Singh."
+    assert reports._clean("Paired with member 3 and [Member 2].", members) == "Paired with Nikhil Singh and Deepak Sharma."
+    assert reports.covered(reports.new_content(result, TODAY, CONFIG)) == set(members)
+    text = reports.render_text(reports.new_content(result, TODAY, CONFIG))
+    assert ("CRICKET\n1. Cricket ad triggering\nContributors: Manish Gawli, Deepak Sharma, Nikhil Singh\n"
+            "Added rules for cricket events. Detected sixes.") in text
+    assert "AI MODELS\n2. Nemotron VLM testing\nContributors: Nikhil Singh, Omkar Manjrekar\nTested" in text
 
 
-def test_names_mentioned_in_work_remain_in_the_summary():
-    members = ["Nikhil Singh", "Deepak Sharma", "Omkar Manjrekar"]
-    sent = {}
-    rows = [{"project": "SRT order testing", "category": "Testing",
-             "progress": "Today [member 1] and [member 3] connected with operators.",
-             "notes": [1], "members": [3]}]
-    client = fake_gemini(json.dumps({"rows": rows}), sent=sent)
-    work = "Today Nikhil and Omkar connect with operators to test the SRT order."
+def test_new_work_joins_its_project_or_becomes_a_new_one():
+    members = ["Manish Gawli", "Deepak Sharma", "Nikhil Singh", "Omkar Manjrekar"]
+    before = [{"category": "Cricket", "project": "Cricket slate", "people": members[:1], "work": "Edited by the team"},
+              {"category": "Football", "project": "Football clips", "people": members[3:], "work": "Recorded clips."}]
+    content = reports.new_content({"rows": before}, TODAY, CONFIG)
+    saved, sent = json.dumps(content), {}
 
-    result = reports.generate({members[0]: work}, members, client)
-
-    assert "Nikhil" not in sent["contents"] and "Omkar" not in sent["contents"]
-    assert result["rows"][0]["progress"] == "Today Nikhil Singh and Omkar Manjrekar connected with operators."
-    assert result["rows"][0]["people"] == ["Nikhil Singh", "Omkar Manjrekar"]
+    def row(existing, category, project, numbers, work):
+        return {"existing": existing, "category": category, "project": project, "members": numbers, "work": work}
+    client = fake_gemini(json.dumps({"rows": [
+        row(1, "Cricket", "Cricket slate", [2], "Fixed the overlay."),
+        row(1, "Cricket", "Cricket slate", [2], "Tested it."), row(0, "Cricket", "Cricket ads", [2, 3], "Ran ads."),
+        row(0, "x", "y", [2], " ")]}), sent=sent)
+    result = reports.extend(content, {members[1]: "fixed the slate, ran ads with nikhil"}, members, client)
+    assert 'name="Cricket slate" members="[member 1]">\nEdited by the team' in sent["contents"]
+    assert 'writer="[member 2]">\nfixed the slate, ran ads with [member 3]' in sent["contents"]
+    assert not any(n in str(sent) for n in ("Manish", "Deepak", "Omkar")) and sent["config"].response_schema is reports.Addition
+    assert [(r["project"], r["people"], r["work"]) for r in result["rows"]] == [
+        ("Cricket slate", ["Manish Gawli", "Deepak Sharma"], "Edited by the team. Fixed the overlay. Tested it."),
+        ("Cricket ads", ["Deepak Sharma", "Nikhil Singh"], "Ran ads."),
+        ("Football clips", ["Omkar Manjrekar"], "Recorded clips.")]
+    assert json.dumps(content) == saved  # the original is not changed
 
 
 @pytest.mark.parametrize("text,finish", [('{"rows": "cut', "MAX_TOKENS"), ("", "SAFETY"), ("not json", "STOP"),
@@ -348,7 +510,7 @@ def test_missing_api_key_gives_a_clear_error(monkeypatch):
 
 def flaky_gemini(codes, tried):
     """`codes` maps a model to the HTTP error it gives. Other models answer."""
-    good = json.dumps({"rows": [{"project": "p", "category": "c", "notes": [1], "members": [], "progress": "d"}]})
+    good = gemini_rows(("c", "p", [1], "d"))
 
     def generate_content(model, **kwargs):
         tried.append(model)
@@ -442,6 +604,20 @@ def test_team_member_can_send_only_to_its_saved_manager(w, smtp):
     assert sent["From"] == "AI Team <ai-team@example.com>"
     assert sent["To"] == "manager@example.com"
     assert w.store.team_day(team_id, TODAY)["sends"][0]["status"] == "sent"
+
+
+def test_team_member_can_add_a_task_and_edit_the_team_mail(w, smtp):
+    owner, _, team_id = create_web_team(w, "AI Team", "Nikhil", "nikhil@example.com", "manager@example.com")
+    w.post(owner, "/team", work="Built the sign-in page")
+    mail = w.store.team_day(team_id, TODAY)["mail"]
+    assert "saved" in w.post(owner, "/team/edit", mail=mail["source_hash"], **{"work-0": "Finished it."})
+    page = w.post(owner, "/team", work="Tested the sign-in page", action="add")
+    assert w.calls[-1] == ("add", ["Tested the sign-in page"]) and "Finished it." in page and "Added task" in page
+    assert "Edit mail" in page and 'action="/team/edit"' in page
+    mail = w.store.team_day(team_id, TODAY)["mail"]
+    assert "written again" in w.post(owner, "/team/reset", mail=mail["source_hash"])
+    assert "are cleared" in w.post(owner, "/team/reset", mail=mail["source_hash"], what="all")
+    assert w.store.team_day(team_id, TODAY)["submissions"] == {}
 
 
 def test_team_owner_can_update_its_sender_credentials(w, smtp):

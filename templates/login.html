@@ -1,11 +1,15 @@
 {% extends "base.html" %}
 {% block title %}Sign in{% endblock %}
 {% block main %}
-<form method="post" class="card narrow">
-  <h1>Sign in</h1>
-  <input type="hidden" name="csrf" value="{{ csrf }}">
-  <label>Access code <input type="password" name="code" autocomplete="current-password" required autofocus></label>
-  <button class="primary">Sign in</button>
-  <p class="muted">New here? <a href="{{ url_for('create_team') }}">Create a team</a>.</p>
-</form>
+<div class="auth">
+  <form method="post" class="card">
+    <div class="auth-logo">{% with size=52 %}{% include "_logo.html" %}{% endwith %}</div>
+    <h1>Sign in to StandupMail</h1>
+    <p class="lead">Write what you did today. The team's standup mail is written and sent for you.</p>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Access code <input type="password" name="code" autocomplete="current-password" required autofocus></label>
+    <button class="primary">Sign in</button>
+    <p class="foot">New here? <a href="{{ url_for('create_team') }}">Create a team</a></p>
+  </form>
+</div>
 {% endblock %}

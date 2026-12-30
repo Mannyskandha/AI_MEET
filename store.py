@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 ZONE = ZoneInfo("Asia/Kolkata")  # decides when a new day starts, wherever the app runs
 SEND_LIMIT = 180  # seconds
-MAIL_FORMAT = 6  # raise this when stored mail output changes, so older mails are written again
+MAIL_FORMAT = 11  # raise this when stored mail output changes, so older mails are written again
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS submissions (
   date TEXT, member TEXT, work TEXT NOT NULL, updated_at TEXT NOT NULL,
@@ -161,10 +161,35 @@ class Store:
     def save_mail(self, date, content, source_hash):
         """Save the mail only if the submissions it was written from are still the latest."""
         with self._tx() as db:
-            if self.source_hash(self._submissions(db, date)) == source_hash:
-                db.execute("INSERT INTO mails VALUES (?,?,?,?) ON CONFLICT (date) DO UPDATE SET"
+            if self.source_hash(self._submissions(db, date)) != source_hash:
+                return False
+            db.execute("INSERT INTO mails VALUES (?,?,?,?) ON CONFLICT (date) DO UPDATE SET"
                        " content=excluded.content, source_hash=excluded.source_hash, written_at=excluded.written_at",
-                           (date, json.dumps(content), source_hash, now()))
+                       (date, json.dumps(content), source_hash, now()))
+            return True
+
+    def edit_mail(self, date, source_hash, content):
+        """Save a person's changes to the mail. False if the work changed meanwhile, or the mail is being or was sent."""
+        with self._tx() as db:
+            self._expire(db)
+            busy = db.execute("SELECT 1 FROM sends WHERE date=? AND (status IN ('waiting', 'sending') OR"
+                              " source_hash=? AND status IN ('sent', 'unsure'))", (date, source_hash)).fetchone()
+            if busy or self.source_hash(self._submissions(db, date)) != source_hash:
+                return False
+            return db.execute("UPDATE mails SET content=?, written_at=? WHERE date=? AND source_hash=?",
+                              (json.dumps(content), now(), date, source_hash)).rowcount == 1
+
+    def clear_day(self, date, source_hash):
+        """Delete the day's mail and everyone's work. False if the work changed meanwhile, or a mail is being sent.
+        What was sent stays on record."""
+        with self._tx() as db:
+            self._expire(db)
+            busy = db.execute("SELECT 1 FROM sends WHERE date=? AND status IN ('waiting', 'sending')", (date,)).fetchone()
+            if busy or self.source_hash(self._submissions(db, date)) != source_hash:
+                return False
+            db.execute("DELETE FROM submissions WHERE date=?", (date,))
+            db.execute("DELETE FROM mails WHERE date=?", (date,))
+            return True
 
     def claim_send(self, date, source_hash, member, sender, recipient, checked):
         """Reserve this exact mail for sending. Only one caller wins, so it cannot go out twice.
@@ -306,13 +331,41 @@ class Store:
             manager = db.execute("SELECT manager_name, manager_email FROM teams WHERE id=?",
                                  (team_id,)).fetchone()
             revision = self._team_manager_revision(db, team_id)
-            if manager and self._team_source_hash(self._team_submissions(db, team_id, date),
-                                                  manager["manager_name"], manager["manager_email"],
-                                                  revision) == source_hash:
-                db.execute("INSERT INTO team_mails VALUES (?,?,?,?,?) ON CONFLICT (team_id, date)"
-                           " DO UPDATE SET content=excluded.content, source_hash=excluded.source_hash,"
-                           " written_at=excluded.written_at",
-                           (team_id, date, json.dumps(content), source_hash, now()))
+            if not manager or self._team_source_hash(self._team_submissions(db, team_id, date),
+                                                     manager["manager_name"], manager["manager_email"],
+                                                     revision) != source_hash:
+                return False
+            db.execute("INSERT INTO team_mails VALUES (?,?,?,?,?) ON CONFLICT (team_id, date)"
+                       " DO UPDATE SET content=excluded.content, source_hash=excluded.source_hash,"
+                       " written_at=excluded.written_at",
+                       (team_id, date, json.dumps(content), source_hash, now()))
+            return True
+
+    def edit_team_mail(self, team_id, date, source_hash, content):
+        with self._tx() as db:
+            busy = db.execute("SELECT 1 FROM team_sends WHERE team_id=? AND date=? AND (status IN ('waiting', 'sending')"
+                              " OR source_hash=? AND status IN ('sent', 'unsure'))",
+                              (team_id, date, source_hash)).fetchone()
+            manager = db.execute("SELECT manager_name, manager_email FROM teams WHERE id=?", (team_id,)).fetchone()
+            if busy or not manager or self._team_source_hash(
+                    self._team_submissions(db, team_id, date), manager["manager_name"], manager["manager_email"],
+                    self._team_manager_revision(db, team_id)) != source_hash:
+                return False
+            return db.execute("UPDATE team_mails SET content=?, written_at=? WHERE team_id=? AND date=? AND source_hash=?",
+                              (json.dumps(content), now(), team_id, date, source_hash)).rowcount == 1
+
+    def clear_team_day(self, team_id, date, source_hash):
+        with self._tx() as db:
+            busy = db.execute("SELECT 1 FROM team_sends WHERE team_id=? AND date=? AND status IN ('waiting', 'sending')",
+                              (team_id, date)).fetchone()
+            manager = db.execute("SELECT manager_name, manager_email FROM teams WHERE id=?", (team_id,)).fetchone()
+            if busy or not manager or self._team_source_hash(
+                    self._team_submissions(db, team_id, date), manager["manager_name"], manager["manager_email"],
+                    self._team_manager_revision(db, team_id)) != source_hash:
+                return False
+            db.execute("DELETE FROM team_submissions WHERE team_id=? AND date=?", (team_id, date))
+            db.execute("DELETE FROM team_mails WHERE team_id=? AND date=?", (team_id, date))
+            return True
 
     def claim_team_send(self, team_id, date, source_hash, member, sender, recipient, checked):
         with self._tx() as db:
